@@ -39,6 +39,7 @@ import com.bumptech.glide.load.model.MultiModelLoaderFactory;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.util.concurrent.MoreExecutors;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.nio.ByteBuffer;
@@ -1177,6 +1178,372 @@ public class ChromiumUrlFetcherTest {
 
     Callback secondJobCallback = startLoad(secondFetcher, secondCallback);
     assertThat(secondJobCallback).isNotSameInstanceAs(firstJobCallback);
+  }
+
+  @Test
+  public void onSucceeded_whenCoalesceThrowsOomWithCatchDisabled_propagatesOomAndRetainsJob()
+      throws Exception {
+    OutOfMemoryError simulatedOom = new OutOfMemoryError("coalesce OOM");
+    AtomicReference<Throwable> uncaughtError = new AtomicReference<>();
+    CountDownLatch uncaughtLatch = new CountDownLatch(1);
+    GlideExecutor executor =
+        createManagedExecutorWithStrategy(throwable -> {
+          uncaughtError.set(throwable);
+          uncaughtLatch.countDown();
+        });
+    ChromiumRequestSerializer defaultSerializer =
+        createSerializerWithAllocator(
+            Options.DEFAULT,
+            /* dataLogger= */ null,
+            executor,
+            createFailingCapacityAllocator(30, simulatedOom));
+    DataFetcher<ByteBuffer> firstFetcher = createFetcher(defaultSerializer);
+    DataFetcher<ByteBuffer> secondFetcher = createFetcher(defaultSerializer);
+
+    Callback requestCallback = startLoad(firstFetcher, firstCallback);
+    deliverTwoChunksAndSucceed(requestCallback, getInfo(20, HttpURLConnection.HTTP_OK), 20, 10);
+
+    assertThat(uncaughtLatch.await(2, TimeUnit.SECONDS)).isTrue();
+    assertThat(uncaughtError.get()).isSameInstanceAs(simulatedOom);
+    secondFetcher.loadData(Priority.HIGH, secondCallback);
+    verify(request, times(1)).start();
+    firstFetcher.cancel();
+    secondFetcher.cancel();
+    verify(request).cancel();
+  }
+
+  @Test
+  public void onSucceeded_whenCoalesceThrowsOomWithCatchEnabled_failsCallbackAndCleansJob()
+      throws Exception {
+    OutOfMemoryError simulatedOom = new OutOfMemoryError("coalesce OOM");
+    Options catchOomOptions = Options.builder().setCatchBufferOutOfMemoryError(true).build();
+    ChromiumRequestSerializer guardedSerializer =
+        createSerializerWithAllocator(
+            catchOomOptions,
+            /* dataLogger= */ null,
+            /* executor= */ null,
+            createFailingCapacityAllocator(30, simulatedOom));
+
+    Callback requestCallback = startLoad(createFetcher(guardedSerializer), callback);
+    deliverTwoChunksAndSucceed(requestCallback, getInfo(20, HttpURLConnection.HTTP_OK), 20, 10);
+
+    assertFailedWithIoException(callback, simulatedOom, "Coalesce failed");
+    createFetcher(guardedSerializer).loadData(Priority.HIGH, secondCallback);
+    verify(request, times(2)).start();
+  }
+
+  @Test
+  public void startRequest_whenBuildThrowsOomWithCatchDisabled_rethrowsAndRetainsJob()
+      throws Exception {
+    OutOfMemoryError simulatedOom = new OutOfMemoryError("start OOM");
+    when(builder.build()).thenThrow(simulatedOom).thenReturn(request);
+
+    assertThrows(OutOfMemoryError.class, () -> fetcher.loadData(Priority.HIGH, firstCallback));
+    createFetcher(serializer).loadData(Priority.HIGH, secondCallback);
+
+    verify(cronetRequestFactory).newRequest(any(), anyInt(), any(), any());
+    verify(request, never()).start();
+    succeed(
+        getInfo(20, HttpURLConnection.HTTP_OK),
+        urlRequestListenerCaptor.getValue(),
+        ByteBuffer.allocateDirect(20));
+    verify(firstCallback, timeout(1000)).onDataReady(any());
+    verify(secondCallback, timeout(1000)).onDataReady(any());
+  }
+
+  @Test
+  public void startRequest_whenBuildThrowsOomWithCatchEnabled_failsCallbackAndCleansJob() {
+    OutOfMemoryError simulatedOom = new OutOfMemoryError("start OOM");
+    when(builder.build()).thenThrow(simulatedOom).thenReturn(request);
+    Options catchOomOptions = Options.builder().setCatchBufferOutOfMemoryError(true).build();
+    ChromiumRequestSerializer guardedSerializer =
+        new ChromiumRequestSerializer(
+            cronetRequestFactory, /* dataLogger= */ null, /* executor= */ null, catchOomOptions);
+
+    createFetcher(guardedSerializer).loadData(Priority.HIGH, firstCallback);
+
+    assertFailedWithIoException(firstCallback, simulatedOom, /* expectedMessage= */ null);
+    createFetcher(guardedSerializer).loadData(Priority.HIGH, secondCallback);
+    verify(request).start();
+  }
+
+  @Test
+  public void onResponseStarted_whenInitialAllocThrowsOomWithCatchDisabled_rethrows() {
+    OutOfMemoryError simulatedOom = new OutOfMemoryError("initial OOM");
+    ChromiumRequestSerializer defaultSerializer =
+        createSerializerWithAllocator(
+            Options.DEFAULT,
+            /* dataLogger= */ null,
+            /* executor= */ null,
+            capacity -> {
+              throw simulatedOom;
+            });
+    UrlResponseInfo responseInfo = getInfo(20, HttpURLConnection.HTTP_OK);
+    Callback requestCallback = startLoad(createFetcher(defaultSerializer), callback);
+
+    assertThrows(
+        OutOfMemoryError.class, () -> requestCallback.onResponseStarted(request, responseInfo));
+    verify(request, never()).cancel();
+  }
+
+  @Test
+  public void onReadCompleted_whenChunkAllocThrowsOomWithCatchDisabled_rethrows() throws Exception {
+    OutOfMemoryError simulatedOom = new OutOfMemoryError("chunk OOM");
+    AtomicInteger allocationCount = new AtomicInteger();
+    ChromiumRequestSerializer defaultSerializer =
+        createSerializerWithAllocator(
+            Options.DEFAULT,
+            /* dataLogger= */ null,
+            /* executor= */ null,
+            capacity -> {
+              if (allocationCount.incrementAndGet() == 2) {
+                throw simulatedOom;
+              }
+              return ByteBuffer.allocateDirect(capacity);
+            });
+    UrlResponseInfo responseInfo = getInfo(20, HttpURLConnection.HTTP_OK);
+    Callback requestCallback = startLoad(createFetcher(defaultSerializer), callback);
+    requestCallback.onResponseStarted(request, responseInfo);
+    ByteBuffer fullChunk = directBufferAtPosition(20, 20);
+
+    assertThrows(
+        OutOfMemoryError.class,
+        () -> requestCallback.onReadCompleted(request, responseInfo, fullChunk));
+    verify(request, never()).cancel();
+  }
+
+  @Test
+  public void onResponseStarted_whenInitialAllocThrowsOomWithCatchEnabled_cancelsAndFails()
+      throws Exception {
+    OutOfMemoryError simulatedOom = new OutOfMemoryError("initial OOM");
+    Options catchOomOptions = Options.builder().setCatchBufferOutOfMemoryError(true).build();
+    ChromiumRequestSerializer guardedSerializer =
+        createSerializerWithAllocator(
+            catchOomOptions,
+            /* dataLogger= */ null,
+            /* executor= */ null,
+            capacity -> {
+              throw simulatedOom;
+            });
+    UrlResponseInfo responseInfo = getInfo(20, HttpURLConnection.HTTP_OK);
+
+    Callback requestCallback = startLoad(createFetcher(guardedSerializer), callback);
+    requestCallback.onResponseStarted(request, responseInfo);
+    verify(request).cancel();
+    requestCallback.onCanceled(request, responseInfo);
+
+    assertFailedWithIoException(callback, simulatedOom, "Initial buffer alloc failed");
+  }
+
+  @Test
+  public void onReadCompleted_whenChunkAllocThrowsOomWithCatchEnabled_cancelsAndFails()
+      throws Exception {
+    OutOfMemoryError simulatedOom = new OutOfMemoryError("chunk OOM");
+    AtomicInteger allocationCount = new AtomicInteger();
+    Options catchOomOptions = Options.builder().setCatchBufferOutOfMemoryError(true).build();
+    ChromiumRequestSerializer guardedSerializer =
+        createSerializerWithAllocator(
+            catchOomOptions,
+            /* dataLogger= */ null,
+            /* executor= */ null,
+            capacity -> {
+              if (allocationCount.incrementAndGet() == 2) {
+                throw simulatedOom;
+              }
+              return ByteBuffer.allocateDirect(capacity);
+            });
+    UrlResponseInfo responseInfo = getInfo(20, HttpURLConnection.HTTP_OK);
+
+    Callback requestCallback = startLoad(createFetcher(guardedSerializer), callback);
+    requestCallback.onResponseStarted(request, responseInfo);
+    requestCallback.onReadCompleted(request, responseInfo, directBufferAtPosition(20, 20));
+    verify(request).cancel();
+    requestCallback.onCanceled(request, responseInfo);
+
+    assertFailedWithIoException(callback, simulatedOom, "Chunk buffer alloc failed");
+  }
+
+  @Test
+  public void onSucceeded_whenCancelledWithCatchOomOnly_stillCoalescesResponse() throws Exception {
+    Options catchOomOnlyOptions = Options.builder().setCatchBufferOutOfMemoryError(true).build();
+
+    int finalLimit =
+        runCancelledSucceededAndReturnSecondChunkLimit(
+            catchOomOnlyOptions, /* secondChunkCapacity= */ 15, /* secondChunkWrittenBytes= */ 10);
+
+    assertThat(finalLimit).isEqualTo(10);
+  }
+
+  @Test
+  public void onCanceled_withCatchOomOnly_preservesNewerJobIdentityAndResetsPooledJob()
+      throws Exception {
+    OutOfMemoryError simulatedOom = new OutOfMemoryError("initial OOM");
+    AtomicInteger allocationCount = new AtomicInteger();
+    UrlRequest firstRequest = mock(UrlRequest.class);
+    UrlRequest secondRequest = mock(UrlRequest.class);
+    UrlRequest thirdRequest = mock(UrlRequest.class);
+    when(builder.build()).thenReturn(firstRequest, secondRequest, thirdRequest);
+    DataLogger dataLogger = mock(DataLogger.class);
+    Options catchOomOnlyOptions = Options.builder().setCatchBufferOutOfMemoryError(true).build();
+    ChromiumRequestSerializer guardedSerializer =
+        createSerializerWithAllocator(
+            catchOomOnlyOptions,
+            dataLogger,
+            /* executor= */ null,
+            capacity -> {
+              if (allocationCount.incrementAndGet() == 1) {
+                throw simulatedOom;
+              }
+              return ByteBuffer.allocateDirect(capacity);
+            });
+    UrlResponseInfo responseInfo = getInfo(20, HttpURLConnection.HTTP_OK);
+    DataFetcher<ByteBuffer> firstFetcher = createFetcher(guardedSerializer);
+    DataFetcher<ByteBuffer> secondFetcher = createFetcher(guardedSerializer);
+
+    Callback firstJobCallback = startLoad(firstFetcher, firstCallback);
+    firstJobCallback.onResponseStarted(firstRequest, responseInfo);
+    verify(firstRequest).cancel();
+    firstFetcher.cancel();
+
+    Callback secondJobCallback = startLoad(secondFetcher, secondCallback);
+    firstJobCallback.onCanceled(firstRequest, responseInfo);
+    verify(dataLogger, timeout(1000)).logNetworkData(any(), anyLong(), anyLong(), anyLong());
+    firstFetcher.cancel();
+    secondFetcher.cancel();
+    verify(secondRequest).cancel();
+    secondJobCallback.onCanceled(secondRequest, responseInfo);
+    verify(dataLogger, timeout(1000).times(2))
+        .logNetworkData(any(), anyLong(), anyLong(), anyLong());
+
+    new ChromiumUrlFetcher<>(guardedSerializer, parser, new GlideUrl("http://reused.example"))
+        .loadData(Priority.HIGH, callback);
+    verify(thirdRequest).start();
+    verify(thirdRequest, never()).cancel();
+  }
+
+  @Test
+  public void catchOomWithDiscardEnabled_whenInitialAllocThrowsOom_cancelsAndFails()
+      throws Exception {
+    OutOfMemoryError simulatedOom = new OutOfMemoryError("initial OOM");
+    ChromiumRequestSerializer combinedSerializer =
+        createSerializerWithAllocator(
+            catchOomAndDiscardOptions(),
+            /* dataLogger= */ null,
+            /* executor= */ null,
+            capacity -> {
+              throw simulatedOom;
+            });
+    UrlResponseInfo responseInfo = getInfo(20, HttpURLConnection.HTTP_OK);
+
+    Callback requestCallback = startLoad(createFetcher(combinedSerializer), callback);
+    requestCallback.onResponseStarted(request, responseInfo);
+    verify(request).cancel();
+    requestCallback.onCanceled(request, responseInfo);
+
+    assertFailedWithIoException(callback, simulatedOom, "Initial buffer alloc failed");
+  }
+
+  @Test
+  public void catchOomWithDiscardEnabled_whenChunkAllocThrowsOom_cancelsAndFails()
+      throws Exception {
+    OutOfMemoryError simulatedOom = new OutOfMemoryError("chunk OOM");
+    AtomicInteger allocationCount = new AtomicInteger();
+    ChromiumRequestSerializer combinedSerializer =
+        createSerializerWithAllocator(
+            catchOomAndDiscardOptions(),
+            /* dataLogger= */ null,
+            /* executor= */ null,
+            capacity -> {
+              if (allocationCount.incrementAndGet() == 2) {
+                throw simulatedOom;
+              }
+              return ByteBuffer.allocateDirect(capacity);
+            });
+    UrlResponseInfo responseInfo = getInfo(20, HttpURLConnection.HTTP_OK);
+
+    Callback requestCallback = startLoad(createFetcher(combinedSerializer), callback);
+    requestCallback.onResponseStarted(request, responseInfo);
+    requestCallback.onReadCompleted(request, responseInfo, directBufferAtPosition(20, 20));
+    verify(request).cancel();
+    requestCallback.onCanceled(request, responseInfo);
+
+    assertFailedWithIoException(callback, simulatedOom, "Chunk buffer alloc failed");
+  }
+
+  @Test
+  public void catchOomWithDiscardEnabled_whenCoalesceThrowsOom_failsCallback() throws Exception {
+    OutOfMemoryError simulatedOom = new OutOfMemoryError("coalesce OOM");
+    ChromiumRequestSerializer combinedSerializer =
+        createSerializerWithAllocator(
+            catchOomAndDiscardOptions(),
+            /* dataLogger= */ null,
+            /* executor= */ null,
+            createFailingCapacityAllocator(30, simulatedOom));
+
+    Callback requestCallback = startLoad(createFetcher(combinedSerializer), callback);
+    deliverTwoChunksAndSucceed(requestCallback, getInfo(20, HttpURLConnection.HTTP_OK), 20, 10);
+
+    assertFailedWithIoException(callback, simulatedOom, "Coalesce failed");
+  }
+
+  private static Options catchOomAndDiscardOptions() {
+    return Options.builder()
+        .setDiscardBuffersOnCancel(true)
+        .setCatchBufferOutOfMemoryError(true)
+        .build();
+  }
+
+  private GlideExecutor createManagedExecutorWithStrategy(UncaughtThrowableStrategy strategy) {
+    GlideExecutor executor =
+        GlideExecutor.newSourceBuilder()
+            .setThreadCount(1)
+            .setUncaughtThrowableStrategy(strategy)
+            .build();
+    managedExecutor = executor;
+    return executor;
+  }
+
+  private ChromiumRequestSerializer createSerializerWithAllocator(
+      Options options,
+      @Nullable DataLogger dataLogger,
+      @Nullable GlideExecutor executor,
+      BufferQueue.BufferAllocator allocator) {
+    return new ChromiumRequestSerializer(
+        cronetRequestFactory, dataLogger, executor, options, allocator);
+  }
+
+  private static BufferQueue.BufferAllocator createFailingCapacityAllocator(
+      int failingCapacity, OutOfMemoryError error) {
+    return capacity -> {
+      if (capacity == failingCapacity) {
+        throw error;
+      }
+      return ByteBuffer.allocateDirect(capacity);
+    };
+  }
+
+  private void deliverTwoChunksAndSucceed(
+      Callback requestCallback, UrlResponseInfo responseInfo, int firstBytes, int secondBytes)
+      throws Exception {
+    requestCallback.onResponseStarted(request, responseInfo);
+    requestCallback.onReadCompleted(
+        request, responseInfo, directBufferAtPosition(firstBytes, firstBytes));
+    requestCallback.onReadCompleted(
+        request, responseInfo, directBufferAtPosition(secondBytes, secondBytes));
+    requestCallback.onSucceeded(request, responseInfo);
+  }
+
+  private static void assertFailedWithIoException(
+      DataCallback<ByteBuffer> targetCallback,
+      Throwable expectedCause,
+      @Nullable String expectedMessage) {
+    ArgumentCaptor<Exception> errorCaptor = ArgumentCaptor.forClass(Exception.class);
+    verify(targetCallback, timeout(1000)).onLoadFailed(errorCaptor.capture());
+    assertThat(errorCaptor.getValue()).isInstanceOf(IOException.class);
+    assertThat(errorCaptor.getValue()).hasCauseThat().isSameInstanceAs(expectedCause);
+    if (expectedMessage != null) {
+      assertThat(errorCaptor.getValue()).hasMessageThat().isEqualTo(expectedMessage);
+    }
   }
 
   private static Map<String, String> anyHeaders() {
