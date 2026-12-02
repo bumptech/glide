@@ -14,6 +14,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.ResourceDecoder;
+import com.bumptech.glide.load.data.mediastore.MediaStoreUtil;
 import com.bumptech.glide.load.engine.Resource;
 import java.io.IOException;
 import java.util.Locale;
@@ -30,12 +31,14 @@ import java.util.Locale;
 public final class UriBitmapImageDecoderResourceDecoder implements ResourceDecoder<Uri, Bitmap> {
   private static final String TAG = "UriBitmapDecoder";
   private final Context context;
-  private final BitmapImageDecoderResourceDecoder wrapped = new BitmapImageDecoderResourceDecoder();
+  private final BitmapImageDecoderResourceDecoder wrapped =
+      new BitmapImageDecoderResourceDecoder(/* floorTargetSizeToOnePixel= */ true);
 
   private final boolean onlyRejectPositiveVideoFrames;
+  private final boolean allowGifDecoding;
 
   public UriBitmapImageDecoderResourceDecoder(@NonNull Context context) {
-    this(context, /* onlyRejectPositiveVideoFrames= */ false);
+    this(context, /* onlyRejectPositiveVideoFrames= */ false, /* allowGifDecoding= */ false);
   }
 
   /**
@@ -47,8 +50,26 @@ public final class UriBitmapImageDecoderResourceDecoder implements ResourceDecod
    */
   public UriBitmapImageDecoderResourceDecoder(
       @NonNull Context context, boolean onlyRejectPositiveVideoFrames) {
+    this(context, onlyRejectPositiveVideoFrames, /* allowGifDecoding= */ false);
+  }
+
+  /**
+   * @param onlyRejectPositiveVideoFrames {@code true} to short-circuit {@link #handles} only for
+   *     requests with a positive {@link VideoDecoder#TARGET_FRAME}, so that {@code frame(0)}
+   *     requests fall through to the MIME type check. {@code false} short-circuits for any {@link
+   *     VideoDecoder#TARGET_FRAME} other than {@link VideoDecoder#DEFAULT_FRAME}. See {@link
+   *     com.bumptech.glide.GlideBuilder#setPrioritizeFileDescriptorOverInputStream(boolean)}.
+   * @param allowGifDecoding {@code true} to allow decoding {@code image/gif} URIs as static {@link
+   *     Bitmap}s (which also allows {@link android.provider.MediaStore.Images} URIs to bypass the
+   *     {@link ContentResolver#getType(Uri)} Binder IPC). {@code false} rejects {@code image/gif}
+   *     so animated {@link android.graphics.drawable.Drawable} loads fall through to animated
+   *     decoders.
+   */
+  public UriBitmapImageDecoderResourceDecoder(
+      @NonNull Context context, boolean onlyRejectPositiveVideoFrames, boolean allowGifDecoding) {
     this.context = context.getApplicationContext();
     this.onlyRejectPositiveVideoFrames = onlyRejectPositiveVideoFrames;
+    this.allowGifDecoding = allowGifDecoding;
   }
 
   @Override
@@ -76,8 +97,11 @@ public final class UriBitmapImageDecoderResourceDecoder implements ResourceDecod
         ContentResolver.SCHEME_CONTENT.equals(scheme)
             || ContentResolver.SCHEME_FILE.equals(scheme)
             || ContentResolver.SCHEME_ANDROID_RESOURCE.equals(scheme);
-    if (!isSupportedScheme) {
+    if (!isSupportedScheme || MediaStoreUtil.isMediaStoreVideoUri(uri)) {
       return false;
+    }
+    if (allowGifDecoding && isMediaStoreImagesUri(uri)) {
+      return true;
     }
     String mimeType = getMimeType(uri);
     if (mimeType == null) {
@@ -86,7 +110,11 @@ public final class UriBitmapImageDecoderResourceDecoder implements ResourceDecod
       // but we reject null MIME types for content/file URIs to be safe.
       return ContentResolver.SCHEME_ANDROID_RESOURCE.equals(scheme);
     }
-    return mimeType.startsWith("image/") && !mimeType.equals("image/gif");
+    return mimeType.startsWith("image/") && (allowGifDecoding || !mimeType.equals("image/gif"));
+  }
+
+  private static boolean isMediaStoreImagesUri(@NonNull Uri uri) {
+    return MediaStoreUtil.isMediaStoreUri(uri) && uri.getPathSegments().contains("images");
   }
 
   @Nullable
