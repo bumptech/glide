@@ -204,6 +204,73 @@ public final class UriBitmapImageDecoderResourceDecoderTest {
     assertThat(CountingVideoContentProvider.getTypeCalls).isEqualTo(1);
   }
 
+  @Test
+  public void handles_mediaStoreVideoUri_returnsFalseWithoutQueryingProvider() throws IOException {
+    Robolectric.setupContentProvider(CountingVideoContentProvider.class, MediaStore.AUTHORITY);
+    Uri uri = Uri.parse("content://media/external/video/media/12345");
+
+    assertThat(decoder.handles(uri, options)).isFalse();
+    assertThat(CountingVideoContentProvider.getTypeCalls).isEqualTo(0);
+  }
+
+  @Test
+  public void handles_allowGifDecoding_mediaStoreImageUri_returnsTrueWithoutQueryingProvider()
+      throws IOException {
+    UriBitmapImageDecoderResourceDecoder allowGifDecoder =
+        new UriBitmapImageDecoderResourceDecoder(
+            context, /* onlyRejectPositiveVideoFrames= */ false, /* allowGifDecoding= */ true);
+    Robolectric.setupContentProvider(CountingVideoContentProvider.class, MediaStore.AUTHORITY);
+    Uri uri = Uri.parse("content://media/external/images/media/12345");
+
+    assertThat(allowGifDecoder.handles(uri, options)).isTrue();
+    assertThat(CountingVideoContentProvider.getTypeCalls).isEqualTo(0);
+  }
+
+  @Test
+  public void handles_allowGifDecoding_mediaStoreFileUri_queriesProvider() throws IOException {
+    UriBitmapImageDecoderResourceDecoder allowGifDecoder =
+        new UriBitmapImageDecoderResourceDecoder(
+            context, /* onlyRejectPositiveVideoFrames= */ false, /* allowGifDecoding= */ true);
+    Robolectric.setupContentProvider(CountingVideoContentProvider.class, MediaStore.AUTHORITY);
+    Uri uri = Uri.parse("content://media/external/file/12345");
+
+    assertThat(allowGifDecoder.handles(uri, options)).isFalse();
+    assertThat(CountingVideoContentProvider.getTypeCalls).isEqualTo(1);
+  }
+
+  @Test
+  public void handles_allowGifDecoding_gifFileUri_returnsTrue() throws IOException {
+    UriBitmapImageDecoderResourceDecoder allowGifDecoder =
+        new UriBitmapImageDecoderResourceDecoder(
+            context, /* onlyRejectPositiveVideoFrames= */ false, /* allowGifDecoding= */ true);
+    Uri uri = Uri.parse("file:///path/to/animation.gif");
+
+    assertThat(decoder.handles(uri, options)).isFalse();
+    assertThat(allowGifDecoder.handles(uri, options)).isTrue();
+  }
+
+  @Test
+  public void decode_elongatedImage_floorsTargetSizeToAtLeastOnePixel() throws IOException {
+    Bitmap bmp = Bitmap.createBitmap(1000, 2, Bitmap.Config.ARGB_8888);
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    bmp.compress(Bitmap.CompressFormat.PNG, 0, out);
+
+    ContentValues values = new ContentValues();
+    values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+    Uri uri =
+        context.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+    try (OutputStream os = context.getContentResolver().openOutputStream(uri)) {
+      out.writeTo(os);
+    }
+
+    options.set(DownsampleStrategy.OPTION, DownsampleStrategy.FIT_CENTER);
+    Resource<Bitmap> resource = decoder.decode(uri, /* width= */ 10, /* height= */ 10, options);
+
+    assertThat(resource).isNotNull();
+    assertThat(resource.get().getWidth()).isAtLeast(1);
+    assertThat(resource.get().getHeight()).isAtLeast(1);
+  }
+
   private static final String FAKE_AUTHORITY = "com.bumptech.glide.test.fake";
 
   public static final class CountingVideoContentProvider extends ContentProvider {

@@ -171,6 +171,7 @@ final class RegistryFactory {
     ResourceDecoder<ByteBuffer, Bitmap> byteBufferBitmapDecoder;
     ResourceDecoder<InputStream, Bitmap> streamBitmapDecoder;
     ResourceDecoder<Uri, Bitmap> uriBitmapDecoder = null;
+    ResourceDecoder<Uri, Bitmap> uriBitmapDrawableDecoder = null;
     ResourceDecoder<ParcelFileDescriptor, Bitmap> parcelFileDescriptorBitmapImageDecoder = null;
     ResourceDecoder<AssetFileDescriptor, Bitmap> assetFileDescriptorBitmapImageDecoder = null;
     ResourceDecoder<ByteBuffer, Bitmap> fallbackByteBufferBitmapDecoder = null;
@@ -217,7 +218,13 @@ final class RegistryFactory {
         uriBitmapDecoder =
             new UriBitmapImageDecoderResourceDecoder(
                 context,
-                /* onlyRejectPositiveVideoFrames= */ prioritizeFileDescriptorOverInputStream);
+                /* onlyRejectPositiveVideoFrames= */ prioritizeFileDescriptorOverInputStream,
+                /* allowGifDecoding= */ true);
+        uriBitmapDrawableDecoder =
+            new UriBitmapImageDecoderResourceDecoder(
+                context,
+                /* onlyRejectPositiveVideoFrames= */ prioritizeFileDescriptorOverInputStream,
+                /* allowGifDecoding= */ false);
       }
       fallbackByteBufferBitmapDecoder = new ByteBufferBitmapDecoder(downsampler);
     } else {
@@ -335,11 +342,11 @@ final class RegistryFactory {
             BitmapDrawable.class,
             new BitmapDrawableDecoder<>(resources, parcelFileDescriptorVideoDecoder));
 
-    if (uriBitmapDecoder != null) {
+    if (uriBitmapDrawableDecoder != null) {
       registry.prepend(
           Uri.class,
           BitmapDrawable.class,
-          new BitmapDrawableDecoder<>(resources, uriBitmapDecoder));
+          new BitmapDrawableDecoder<>(resources, uriBitmapDrawableDecoder));
     }
 
     registry
