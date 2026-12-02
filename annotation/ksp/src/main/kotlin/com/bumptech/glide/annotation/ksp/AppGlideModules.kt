@@ -2,6 +2,7 @@ package com.bumptech.glide.annotation.ksp
 
 import com.bumptech.glide.annotation.Excludes
 import com.google.devtools.ksp.KspExperimental
+import com.google.devtools.ksp.getClassDeclarationByName
 import com.google.devtools.ksp.getConstructors
 import com.google.devtools.ksp.processing.Resolver
 import com.google.devtools.ksp.processing.SymbolProcessorEnvironment
@@ -50,7 +51,7 @@ object AppGlideModuleConstants {
 internal data class AppGlideModuleData(
     val name: ClassName,
     val constructor: Constructor,
-    val allowedLibraryGlideModuleNames: List<String>,
+    val allowedLibraryGlideModuleNames: List<ClassName>,
     val sources: List<KSDeclaration>,
 ) {
     internal data class Constructor(val hasContext: Boolean)
@@ -69,19 +70,28 @@ internal class AppGlideModuleParser(
 
     fun parseAppGlideModule(): AppGlideModuleData {
         val constructor = parseAppGlideModuleConstructorOrThrow()
-        val name = ClassName.bestGuess(appGlideModuleClass.qualifiedName!!.asString())
-
         val (indexFiles, allLibraryModuleNames) = getIndexesAndLibraryGlideModuleNames()
         val excludedGlideModuleClassNames = getExcludedGlideModuleClassNames()
         val filteredGlideModuleClassNames =
             allLibraryModuleNames.filterNot { excludedGlideModuleClassNames.contains(it) }
 
         return AppGlideModuleData(
-            name = name,
+            name = appGlideModuleClass.toClassName(),
             constructor = constructor,
-            allowedLibraryGlideModuleNames = filteredGlideModuleClassNames,
+            allowedLibraryGlideModuleNames =
+                filteredGlideModuleClassNames.map { name ->
+                    // Indexes store strings and can outlive the declarations they reference.
+                    resolver.getClassDeclarationByName(name)?.toClassName()
+                        ?: ClassName.bestGuess(name)
+                },
             sources = indexFiles,
         )
+    }
+
+    private fun KSClassDeclaration.toClassName(): ClassName {
+        val packageName = packageName.asString()
+        val simpleNames = qualifiedName!!.asString().removePrefix("$packageName.").split('.')
+        return ClassName(packageName, simpleNames)
     }
 
     private fun getExcludedGlideModuleClassNames(): Set<String> {
@@ -352,7 +362,7 @@ internal class AppGlideModuleGenerator(private val appGlideModuleData: AppGlideM
         // TODO(judds): Log the discovered modules here.
     }
 
-    private fun generateRegisterComponents(allowedGlideModuleNames: List<String>) =
+    private fun generateRegisterComponents(allowedGlideModuleNames: List<ClassName>) =
         FunSpec.builder("registerComponents")
             .addModifiers(KModifier.PUBLIC, KModifier.OVERRIDE)
             .addParameter("context", AppGlideModuleConstants.CONTEXT_CLASS_NAME)
@@ -363,10 +373,7 @@ internal class AppGlideModuleGenerator(private val appGlideModuleData: AppGlideM
             )
             .apply {
                 allowedGlideModuleNames.forEach {
-                    addStatement(
-                        "%T().registerComponents(context, glide, registry)",
-                        ClassName.bestGuess(it),
-                    )
+                    addStatement("%T().registerComponents(context, glide, registry)", it)
                 }
             }
             .addStatement("appGlideModule.registerComponents(context, glide, registry)")
