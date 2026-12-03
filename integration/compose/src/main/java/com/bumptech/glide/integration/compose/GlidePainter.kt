@@ -51,6 +51,7 @@ constructor(
     private val size: ResolvableGlideSize,
     scope: CoroutineScope,
     private val lifecycleOwner: LifecycleOwner,
+    private val clearOnStopLifecycleOwner: LifecycleOwner = lifecycleOwner,
 ) : Painter(), RememberObserver {
     private val clearOnStop: Boolean = requestBuilder.isClearGlidePainterOnStopEnabled
     @OptIn(ExperimentGlideFlows::class)
@@ -62,28 +63,20 @@ constructor(
     private val scope =
         scope + SupervisorJob(parent = scope.coroutineContext.job) + Dispatchers.Main.immediate
     private var currentJob: Job? = null
+    private var animationLifecycleJob: Job? = null
 
     init {
-        scope.launch {
-            if (clearOnStop) {
-                return@launch
-            }
-            // If the Lifecycle state is at least STARTED, start the animation. Otherwise, stop the
-            // animation.
-            lifecycleOwner.lifecycle.currentStateFlow.collect {
-                if (it.isAtLeast(Lifecycle.State.STARTED)) {
-                    currentDrawable.value?.let { drawable ->
-                        if (drawable is Animatable) {
-                            drawable.start()
-                        }
-                    }
-                } else {
-                    currentDrawable.value?.let { drawable ->
-                        if (drawable is Animatable) {
-                            drawable.stop()
-                        }
-                    }
-                }
+        if (!clearOnStop) {
+            scope.launch { collectAnimatableLifecycle() }
+        }
+    }
+
+    private suspend fun collectAnimatableLifecycle() {
+        // If the Lifecycle state is at least STARTED, start the animation. Otherwise, stop the
+        // animation.
+        lifecycleOwner.lifecycle.currentStateFlow.collect { state ->
+            (currentDrawable.value as? Animatable)?.let {
+                if (state.isAtLeast(Lifecycle.State.STARTED)) it.start() else it.stop()
             }
         }
     }
@@ -119,7 +112,7 @@ constructor(
         if (clearOnStop) {
             if (currentJob?.isActive != true) {
                 currentJob = scope.launch {
-                    lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    clearOnStopLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                         try {
                             collectRequest()
                         } finally {
@@ -128,8 +121,18 @@ constructor(
                     }
                 }
             }
-            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                clearDrawableAndDelegate()
+            if (
+                clearOnStopLifecycleOwner !== lifecycleOwner &&
+                    animationLifecycleJob?.isActive != true
+            ) {
+                animationLifecycleJob = scope.launch { collectAnimatableLifecycle() }
+            }
+            when {
+                !clearOnStopLifecycleOwner.lifecycle.currentState.isAtLeast(
+                    Lifecycle.State.STARTED
+                ) -> clearDrawableAndDelegate()
+                !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) ->
+                    (currentDrawable.value as? Animatable)?.stop()
             }
             return
         }
@@ -152,6 +155,8 @@ constructor(
         delegate = null
         currentJob?.cancel()
         currentJob = null
+        animationLifecycleJob?.cancel()
+        animationLifecycleJob = null
         clearDrawableAndDelegate()
     }
 
@@ -194,6 +199,9 @@ constructor(
             (newDelegate as? RememberObserver)?.onRemembered()
             currentDrawable.value = drawable
             delegate = newDelegate
+            if (clearOnStop && !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                (drawable as? Animatable)?.stop()
+            }
         }
     }
 
