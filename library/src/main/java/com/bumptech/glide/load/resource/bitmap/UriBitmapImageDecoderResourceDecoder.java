@@ -14,6 +14,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.ResourceDecoder;
+import com.bumptech.glide.load.data.mediastore.MediaStoreUtil;
 import com.bumptech.glide.load.engine.Resource;
 import java.io.IOException;
 import java.util.Locale;
@@ -30,7 +31,8 @@ import java.util.Locale;
 public final class UriBitmapImageDecoderResourceDecoder implements ResourceDecoder<Uri, Bitmap> {
   private static final String TAG = "UriBitmapDecoder";
   private final Context context;
-  private final BitmapImageDecoderResourceDecoder wrapped = new BitmapImageDecoderResourceDecoder();
+  private final BitmapImageDecoderResourceDecoder wrapped =
+      new BitmapImageDecoderResourceDecoder(/* floorTargetSizeToOnePixel= */ true);
 
   private final boolean onlyRejectPositiveVideoFrames;
 
@@ -76,7 +78,7 @@ public final class UriBitmapImageDecoderResourceDecoder implements ResourceDecod
         ContentResolver.SCHEME_CONTENT.equals(scheme)
             || ContentResolver.SCHEME_FILE.equals(scheme)
             || ContentResolver.SCHEME_ANDROID_RESOURCE.equals(scheme);
-    if (!isSupportedScheme) {
+    if (!isSupportedScheme || MediaStoreUtil.isMediaStoreVideoUri(uri)) {
       return false;
     }
     String mimeType = getMimeType(uri);
