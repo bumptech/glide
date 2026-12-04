@@ -207,8 +207,8 @@ subprojects { project ->
 
         // Formats are listed here: https://github.com/tomasbjerre/violations-lib
         def dir = "${layout.buildDirectory.get().asFile.absolutePath}/reports".toString()
-        // Ensure the directory exists to prevent the Violations task from failing if no reports were generated yet.
-        file(dir).mkdirs()
+        // A preceding clean task can remove the reports directory after configuration.
+        doFirst { new File(dir).mkdirs() }
         violations = [
                 ["PMD",         dir, ".*pmd.*\\.xml\$",        "PMD"],
                 ["ANDROIDLINT", dir, ".*lint-results\\.xml\$",  "AndroidLint"],
