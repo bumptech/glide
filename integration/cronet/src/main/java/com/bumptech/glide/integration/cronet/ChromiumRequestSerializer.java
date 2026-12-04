@@ -102,6 +102,7 @@ final class ChromiumRequestSerializer {
   private final CronetRequestFactory requestFactory;
   @Nullable private final DataLogger dataLogger;
   private final Options options;
+  private final BufferQueue.BufferAllocator bufferAllocator;
 
   ChromiumRequestSerializer(
       CronetRequestFactory requestFactory,
@@ -115,9 +116,19 @@ final class ChromiumRequestSerializer {
       @Nullable DataLogger dataLogger,
       @Nullable final GlideExecutor executor,
       Options options) {
+    this(requestFactory, dataLogger, executor, options, ByteBuffer::allocateDirect);
+  }
+
+  ChromiumRequestSerializer(
+      CronetRequestFactory requestFactory,
+      @Nullable DataLogger dataLogger,
+      @Nullable final GlideExecutor executor,
+      Options options,
+      BufferQueue.BufferAllocator bufferAllocator) {
     this.requestFactory = requestFactory;
     this.dataLogger = dataLogger;
     this.options = Preconditions.checkNotNull(options);
+    this.bufferAllocator = Preconditions.checkNotNull(bufferAllocator);
     if (executor == null) {
       this.jobPool = new JobPool(GLIDE_EXECUTOR_SUPPLIER);
     } else {
@@ -140,7 +151,8 @@ final class ChromiumRequestSerializer {
       job = jobs.get(glideUrl);
       if (job == null) {
         startNewRequest = true;
-        job = jobPool.get(glideUrl);
+        boolean unpooled = options.discardBuffersOnCancel();
+        job = unpooled ? jobPool.createUnpooled(glideUrl) : jobPool.get(glideUrl);
         jobs.put(glideUrl, job);
       }
       jobGeneration = job.addListenerAndGetGeneration(listener);
@@ -184,6 +196,10 @@ final class ChromiumRequestSerializer {
     }
   }
 
+  private boolean guardJobIdentity() {
+    return options.guardActiveJobEviction() || options.discardBuffersOnCancel();
+  }
+
   private static IOException getExceptionIfFailed(
       UrlResponseInfo info, IOException e, boolean wasCancelled) {
     if (wasCancelled) {
@@ -223,7 +239,15 @@ final class ChromiumRequestSerializer {
     @GuardedBy("ChromiumRequestSerializer.this")
     private boolean isCancelled;
 
+    @GuardedBy("ChromiumRequestSerializer.this")
+    private boolean isFinished;
+
     private BufferQueue.Builder builder;
+
+    @GuardedBy("ChromiumRequestSerializer.this")
+    @Nullable
+    private BufferQueue.DiscardableBuilder discardableBuilder;
+
     private final Supplier<Executor> executorSupplier;
 
     Job(Supplier<Executor> executorSupplier) {
@@ -244,6 +268,9 @@ final class ChromiumRequestSerializer {
 
     boolean publishRequestOrShouldCancel(int expectedGeneration, UrlRequest cronetRequest) {
       synchronized (ChromiumRequestSerializer.this) {
+        if (isFinished) {
+          return false;
+        }
         if (options.guardActiveJobEviction() && generation != expectedGeneration) {
           // generation only increments in clearListeners() when onRequestFinished returns this Job
           // to jobPool:
@@ -263,25 +290,36 @@ final class ChromiumRequestSerializer {
 
     void removeListener(Listener listener) {
       UrlRequest requestToCancel = null;
+      BufferQueue.DiscardableBuilder builderToDiscard = null;
       synchronized (ChromiumRequestSerializer.this) {
         // Note: multiple cancellation calls + a subsequent request for a url may mean we fail to
         // remove the listener here because that listener is actually for a previous request. Since
         // that race is harmless, we simply ignore it.
+        if (options.discardBuffersOnCancel() && (isFinished || isCancelled)) {
+          return;
+        }
         boolean removed = listeners.remove(listener);
-        if (options.guardActiveJobEviction() && !removed) {
+        if (guardJobIdentity() && !removed) {
           return;
         }
         if (listeners.isEmpty()) {
           isCancelled = true;
+          if (options.discardBuffersOnCancel()) {
+            builderToDiscard = discardableBuilder;
+            discardableBuilder = null;
+          }
           requestToCancel = request;
           request = null;
           // Only remove the entry if it still maps to this Job (see onRequestFinished).
-          if (!options.guardActiveJobEviction() || jobs.get(glideUrl) == this) {
+          if (!guardJobIdentity() || jobs.get(glideUrl) == this) {
             jobs.remove(glideUrl);
           }
         }
       }
 
+      if (builderToDiscard != null) {
+        builderToDiscard.discard();
+      }
       // The request may not have started yet, so requestToCancel may be null.
       if (requestToCancel != null) {
         requestToCancel.cancel();
@@ -291,12 +329,38 @@ final class ChromiumRequestSerializer {
     @Override
     public void onRedirectReceived(UrlRequest urlRequest, UrlResponseInfo urlResponseInfo, String s)
         throws Exception {
+      if (options.discardBuffersOnCancel() && isCancelled()) {
+        urlRequest.cancel();
+        return;
+      }
       urlRequest.followRedirect();
     }
 
     @Override
     public void onResponseStarted(UrlRequest request, UrlResponseInfo info) {
       responseStartTimeMs = System.currentTimeMillis();
+      if (options.discardBuffersOnCancel()) {
+        if (isCancelled()) {
+          request.cancel();
+          return;
+        }
+        BufferQueue.DiscardableBuilder newBuilder = BufferQueue.discardableBuilder(bufferAllocator);
+        ByteBuffer firstBuffer = newBuilder.getFirstBuffer(info);
+        boolean cancelled;
+        synchronized (ChromiumRequestSerializer.this) {
+          cancelled = isCancelled;
+          if (!cancelled) {
+            discardableBuilder = newBuilder;
+          }
+        }
+        if (cancelled) {
+          newBuilder.discard();
+          request.cancel();
+          return;
+        }
+        request.read(firstBuffer);
+        return;
+      }
       builder = BufferQueue.builder();
       request.read(builder.getFirstBuffer(info));
     }
@@ -305,21 +369,58 @@ final class ChromiumRequestSerializer {
     public void onReadCompleted(
         UrlRequest urlRequest, UrlResponseInfo urlResponseInfo, ByteBuffer byteBuffer)
         throws Exception {
+      if (options.discardBuffersOnCancel()) {
+        BufferQueue.DiscardableBuilder localBuilder;
+        synchronized (ChromiumRequestSerializer.this) {
+          localBuilder = isCancelled ? null : discardableBuilder;
+        }
+        if (localBuilder != null) {
+          ByteBuffer next = null;
+          try {
+            next = localBuilder.getNextBuffer(byteBuffer);
+          } catch (IllegalStateException e) {
+            // Expected when removeListener() concurrently calls discard() while getNextBuffer() is
+            // running outside the serializer lock; fall through to cancel the Cronet request
+            // cleanly instead of propagating a CallbackException to Cronet.
+            if (!isCancelled()) {
+              throw e;
+            }
+          }
+          if (next != null && !isCancelled()) {
+            urlRequest.read(next);
+            return;
+          }
+        }
+        urlRequest.cancel();
+        return;
+      }
       urlRequest.read(builder.getNextBuffer(byteBuffer));
     }
 
     @Override
     public void onSucceeded(UrlRequest request, final UrlResponseInfo info) {
+      boolean cancelled = options.discardBuffersOnCancel() && isCancelled();
       executorSupplier
           .get()
           .execute(
-              new PriorityRunnable(priority) {
+              new PriorityRunnable(completionPriority(cancelled)) {
                 @Override
                 public void run() {
+                  if (options.discardBuffersOnCancel()) {
+                    BufferQueue.DiscardableBuilder localBuilder = claimBuilderForSucceeded();
+                    if (localBuilder == null) {
+                      onRequestFinished(
+                          info, /* e= */ null, /* wasCancelled= */ true, /* buffer= */ null);
+                      return;
+                    }
+                    ByteBuffer coalesced = localBuilder.build().coalesceToBuffer();
+                    onRequestFinished(info, /* e= */ null, /* wasCancelled= */ false, coalesced);
+                    return;
+                  }
                   onRequestFinished(
                       info,
-                      null /*exception*/,
-                      false /*wasCancelled*/,
+                      /* e= */ null,
+                      /* wasCancelled= */ false,
                       builder.build().coalesceToBuffer());
                 }
               });
@@ -328,29 +429,66 @@ final class ChromiumRequestSerializer {
     @Override
     public void onFailed(
         UrlRequest urlRequest, final UrlResponseInfo urlResponseInfo, final CronetException e) {
+      if (options.discardBuffersOnCancel()) {
+        discardBuilder();
+      }
       executorSupplier
           .get()
           .execute(
-              new PriorityRunnable(priority) {
+              new PriorityRunnable(completionPriority(/* expedite= */ true)) {
                 @Override
                 public void run() {
-                  onRequestFinished(urlResponseInfo, e, false /*wasCancelled*/, null /*buffer*/);
+                  onRequestFinished(
+                      urlResponseInfo, e, /* wasCancelled= */ false, /* buffer= */ null);
                 }
               });
     }
 
     @Override
     public void onCanceled(UrlRequest urlRequest, @Nullable final UrlResponseInfo urlResponseInfo) {
+      if (options.discardBuffersOnCancel()) {
+        discardBuilder();
+      }
       executorSupplier
           .get()
           .execute(
-              new PriorityRunnable(priority) {
+              new PriorityRunnable(completionPriority(/* expedite= */ true)) {
                 @Override
                 public void run() {
                   onRequestFinished(
-                      urlResponseInfo, null /*exception*/, true /*wasCancelled*/, null /*buffer*/);
+                      urlResponseInfo, /* e= */ null, /* wasCancelled= */ true, /* buffer= */ null);
                 }
               });
+    }
+
+    private boolean isCancelled() {
+      synchronized (ChromiumRequestSerializer.this) {
+        return isCancelled;
+      }
+    }
+
+    private void discardBuilder() {
+      BufferQueue.DiscardableBuilder toDiscard;
+      synchronized (ChromiumRequestSerializer.this) {
+        toDiscard = discardableBuilder;
+        discardableBuilder = null;
+      }
+      if (toDiscard != null) {
+        toDiscard.discard();
+      }
+    }
+
+    private Priority completionPriority(boolean expedite) {
+      return options.discardBuffersOnCancel() && expedite ? Priority.IMMEDIATE : priority;
+    }
+
+    @Nullable
+    private BufferQueue.DiscardableBuilder claimBuilderForSucceeded() {
+      synchronized (ChromiumRequestSerializer.this) {
+        BufferQueue.DiscardableBuilder builderToClaim = discardableBuilder;
+        discardableBuilder = null;
+        return builderToClaim;
+      }
     }
 
     private void onRequestFinished(
@@ -359,11 +497,16 @@ final class ChromiumRequestSerializer {
         boolean wasCancelled,
         ByteBuffer buffer) {
       synchronized (ChromiumRequestSerializer.this) {
+        if (options.discardBuffersOnCancel()) {
+          isFinished = true;
+          request = null;
+          wasCancelled = wasCancelled || isCancelled;
+        }
         // When a Job is cancelled, removeListener() removes glideUrl from jobs immediately on the
         // caller thread, while Cronet invokes onCanceled() (or a racing completion callback)
         // asynchronously later. If glideUrl was requested again in that window, jobs.get(glideUrl)
         // already points to the newer active Job and must not be evicted by this finishing Job.
-        if (!options.guardActiveJobEviction() || jobs.get(glideUrl) == this) {
+        if (!guardJobIdentity() || jobs.get(glideUrl) == this) {
           jobs.remove(glideUrl);
         }
       }
@@ -382,6 +525,10 @@ final class ChromiumRequestSerializer {
 
       if (dataLogger != null) {
         dataLogger.logNetworkData(info, startTime, responseStartTimeMs, endTimeMs);
+      }
+      if (options.discardBuffersOnCancel()) {
+        discardBuilder();
+        return;
       }
       builder = null;
 
@@ -456,6 +603,12 @@ final class ChromiumRequestSerializer {
 
     public JobPool(Supplier<Executor> executorSupplier) {
       this.executorSupplier = executorSupplier;
+    }
+
+    Job createUnpooled(GlideUrl glideUrl) {
+      Job job = new Job(executorSupplier);
+      job.init(glideUrl);
+      return job;
     }
 
     public synchronized Job get(GlideUrl glideUrl) {

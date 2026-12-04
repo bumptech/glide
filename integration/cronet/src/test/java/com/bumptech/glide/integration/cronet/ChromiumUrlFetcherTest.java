@@ -10,14 +10,18 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import com.bumptech.glide.Priority;
@@ -38,6 +42,7 @@ import com.google.common.util.concurrent.MoreExecutors;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.AbstractMap.SimpleImmutableEntry;
 import java.util.List;
 import java.util.Map;
@@ -45,12 +50,14 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.chromium.net.CronetEngine;
 import org.chromium.net.CronetException;
 import org.chromium.net.UrlRequest;
 import org.chromium.net.UrlRequest.Callback;
 import org.chromium.net.UrlResponseInfo;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -63,6 +70,7 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.mockito.stubbing.Answer;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.shadows.ShadowLog;
 
 /** Tests for {@link ChromiumUrlFetcher}. */
 @RunWith(RobolectricTestRunner.class)
@@ -83,6 +91,15 @@ public class ChromiumUrlFetcherTest {
   private ChromiumUrlFetcher<ByteBuffer> fetcher;
   private ChromiumRequestSerializer serializer;
   private ArgumentCaptor<UrlRequest.Callback> urlRequestListenerCaptor;
+  @Nullable private GlideExecutor managedExecutor;
+
+  @After
+  public void tearDown() {
+    if (managedExecutor != null) {
+      managedExecutor.shutdownNow();
+      managedExecutor = null;
+    }
+  }
 
   @Before
   public void setUp() {
@@ -648,6 +665,518 @@ public class ChromiumUrlFetcherTest {
     builder.discard();
     release.countDown();
     assertThat(nextBufferTask.get(2, TimeUnit.SECONDS)).isNotNull();
+  }
+
+  private interface ThrowingConsumer<T> {
+    void accept(T value) throws Exception;
+  }
+
+  private GlideExecutor createManagedSingleThreadExecutor() {
+    managedExecutor = singleThreadExecutor();
+    return managedExecutor;
+  }
+
+  private static void drainExecutor(GlideExecutor executor) throws InterruptedException {
+    executor.shutdown();
+    assertThat(executor.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+  }
+
+  private ChromiumRequestSerializer createDiscardOnCancelSerializer() {
+    return createDiscardOnCancelSerializer(/* executor= */ null);
+  }
+
+  private ChromiumRequestSerializer createDiscardOnCancelSerializer(
+      @Nullable GlideExecutor executor) {
+    return new ChromiumRequestSerializer(
+        cronetRequestFactory,
+        /* dataLogger= */ null,
+        executor,
+        Options.builder().setDiscardBuffersOnCancel(true).build());
+  }
+
+  private ChromiumRequestSerializer createDiscardOnCancelSerializerWithAllocator(
+      BufferQueue.BufferAllocator bufferAllocator) {
+    return new ChromiumRequestSerializer(
+        cronetRequestFactory,
+        /* dataLogger= */ null,
+        /* executor= */ null,
+        Options.builder().setDiscardBuffersOnCancel(true).build(),
+        bufferAllocator);
+  }
+
+  private ChromiumUrlFetcher<ByteBuffer> createFetcher(ChromiumRequestSerializer serializer) {
+    return new ChromiumUrlFetcher<>(serializer, parser, glideUrl);
+  }
+
+  private Callback startLoad(
+      DataFetcher<ByteBuffer> targetFetcher, DataCallback<ByteBuffer> dataCallback) {
+    targetFetcher.loadData(Priority.HIGH, dataCallback);
+    return urlRequestListenerCaptor.getValue();
+  }
+
+  @Test
+  public void onReadCompleted_afterCancelWithDiscardEnabled_doesNotIssueAdditionalReads()
+      throws Exception {
+    DataFetcher<ByteBuffer> discardFetcher = createFetcher(createDiscardOnCancelSerializer());
+    UrlResponseInfo responseInfo = getInfo(8, HttpURLConnection.HTTP_OK);
+    Callback requestCallback = startLoad(discardFetcher, callback);
+    requestCallback.onResponseStarted(request, responseInfo);
+    discardFetcher.cancel();
+    clearInvocations(request);
+
+    requestCallback.onReadCompleted(request, responseInfo, ByteBuffer.allocate(8));
+
+    verify(request, never()).read(any());
+    verify(request).cancel();
+  }
+
+  @Test
+  public void onCanceled_fromPreviousJobWithDiscardEnabled_doesNotEvictNewerActiveJob()
+      throws Exception {
+    UrlRequest firstRequest = mock(UrlRequest.class);
+    UrlRequest secondRequest = mock(UrlRequest.class);
+    when(builder.build()).thenReturn(firstRequest, secondRequest);
+    GlideExecutor executor = createManagedSingleThreadExecutor();
+    ChromiumRequestSerializer discardSerializer = createDiscardOnCancelSerializer(executor);
+    DataFetcher<ByteBuffer> firstFetcher = createFetcher(discardSerializer);
+    DataFetcher<ByteBuffer> secondFetcher = createFetcher(discardSerializer);
+
+    Callback firstJobCallback = startLoad(firstFetcher, firstCallback);
+    firstFetcher.cancel();
+    secondFetcher.loadData(Priority.HIGH, secondCallback);
+
+    firstJobCallback.onCanceled(firstRequest, getInfo(8, HttpURLConnection.HTTP_OK));
+    drainExecutor(executor);
+    secondFetcher.cancel();
+
+    verify(secondRequest).cancel();
+  }
+
+  private static GlideExecutor singleThreadExecutor() {
+    return GlideExecutor.newSourceBuilder()
+        .setThreadCount(1)
+        .setUncaughtThrowableStrategy(UncaughtThrowableStrategy.THROW)
+        .build();
+  }
+
+  private static ByteBuffer directBufferAtPosition(int capacity, int position) {
+    ByteBuffer buffer = ByteBuffer.allocateDirect(capacity);
+    buffer.position(position);
+    return buffer;
+  }
+
+  private static ByteBuffer directBufferWithBytes(byte[] bytes) {
+    ByteBuffer buffer = ByteBuffer.allocateDirect(bytes.length);
+    buffer.put(bytes);
+    return buffer;
+  }
+
+  private static CronetException createTestCronetException() {
+    return new CronetException("test", /* cause= */ null) {
+      static final long serialVersionUID = 1;
+    };
+  }
+
+  private int runCancelledSucceededAndReturnSecondChunkLimit(
+      Options options, int secondChunkCapacity, int secondChunkWrittenBytes) throws Exception {
+    CountDownLatch gate = new CountDownLatch(1);
+    GlideExecutor executor = createManagedSingleThreadExecutor();
+    executor.execute(() -> awaitUninterruptibly(gate));
+    ByteBuffer secondChunk = directBufferAtPosition(secondChunkCapacity, secondChunkWrittenBytes);
+    try {
+      ChromiumRequestSerializer requestSerializer =
+          new ChromiumRequestSerializer(
+              cronetRequestFactory, /* dataLogger= */ null, executor, options);
+      ChromiumUrlFetcher<ByteBuffer> lowPriorityFetcher = createFetcher(requestSerializer);
+      lowPriorityFetcher.loadData(Priority.LOW, callback);
+      Callback requestCallback = urlRequestListenerCaptor.getValue();
+      UrlResponseInfo responseInfo = getInfo(20, HttpURLConnection.HTTP_OK);
+      requestCallback.onResponseStarted(request, responseInfo);
+      requestCallback.onReadCompleted(request, responseInfo, directBufferAtPosition(20, 20));
+      requestCallback.onReadCompleted(request, responseInfo, secondChunk);
+      requestCallback.onSucceeded(request, responseInfo);
+      lowPriorityFetcher.cancel();
+      gate.countDown();
+      drainExecutor(executor);
+      return secondChunk.limit();
+    } finally {
+      gate.countDown();
+    }
+  }
+
+  @Test
+  public void onSucceeded_whenCancelledBeforeSerializerRuns_withDiscardEnabled_skipsCoalesce()
+      throws Exception {
+    int secondChunkCapacity = 15;
+    int secondChunkWrittenBytes = 10;
+
+    int finalLimit =
+        runCancelledSucceededAndReturnSecondChunkLimit(
+            Options.builder().setDiscardBuffersOnCancel(true).build(),
+            secondChunkCapacity,
+            secondChunkWrittenBytes);
+
+    assertThat(finalLimit).isEqualTo(secondChunkCapacity);
+  }
+
+  @Test
+  public void onSucceeded_whenCancelledBeforeSerializerRuns_withDiscardDisabled_coalescesBuffers()
+      throws Exception {
+    int secondChunkCapacity = 15;
+    int secondChunkWrittenBytes = 10;
+
+    int finalLimit =
+        runCancelledSucceededAndReturnSecondChunkLimit(
+            Options.builder().build(), secondChunkCapacity, secondChunkWrittenBytes);
+
+    assertThat(finalLimit).isEqualTo(secondChunkWrittenBytes);
+  }
+
+  private UrlResponseInfo runGatedNormalThenCancelledLowAndReturnFirstLogged(
+      Options options,
+      UrlResponseInfo normalResponseInfo,
+      UrlResponseInfo lowResponseInfo,
+      ThrowingConsumer<Callback> completeLowCallback)
+      throws Exception {
+    CountDownLatch started = new CountDownLatch(1);
+    CountDownLatch gate = new CountDownLatch(1);
+    GlideExecutor executor = createManagedSingleThreadExecutor();
+    executor.execute(() -> {
+      started.countDown();
+      awaitUninterruptibly(gate);
+    });
+    AtomicReference<UrlResponseInfo> firstLogged = new AtomicReference<>();
+    DataLogger dataLogger =
+        (info, startTimeMs, responseStartTimeMs, endTimeMs) ->
+            firstLogged.compareAndSet(null, info);
+    ChromiumRequestSerializer requestSerializer =
+        new ChromiumRequestSerializer(cronetRequestFactory, dataLogger, executor, options);
+    try {
+      assertThat(started.await(2, TimeUnit.SECONDS)).isTrue();
+      int baseCallbackIndex = urlRequestListenerCaptor.getAllValues().size();
+      new ChromiumUrlFetcher<>(requestSerializer, parser, new GlideUrl("http://normal.example"))
+          .loadData(Priority.NORMAL, firstCallback);
+      succeed(
+          normalResponseInfo,
+          urlRequestListenerCaptor.getAllValues().get(baseCallbackIndex),
+          ByteBuffer.allocate(8));
+
+      ChromiumUrlFetcher<ByteBuffer> lowPriorityFetcher =
+          new ChromiumUrlFetcher<>(requestSerializer, parser, new GlideUrl("http://low.example"));
+      lowPriorityFetcher.loadData(Priority.LOW, callback);
+      Callback lowPriorityCallback =
+          urlRequestListenerCaptor.getAllValues().get(baseCallbackIndex + 1);
+      lowPriorityCallback.onResponseStarted(request, lowResponseInfo);
+      lowPriorityFetcher.cancel();
+      completeLowCallback.accept(lowPriorityCallback);
+
+      gate.countDown();
+      drainExecutor(executor);
+      return firstLogged.get();
+    } finally {
+      gate.countDown();
+    }
+  }
+
+  @Test
+  public void onFailed_afterCancel_withDiscardEnabled_expeditesCleanupAheadOfNormalRequest()
+      throws Exception {
+    UrlResponseInfo normalResponseInfo = getInfo(8, HttpURLConnection.HTTP_OK);
+    UrlResponseInfo failedResponseInfo = getInfo(20, HttpURLConnection.HTTP_INTERNAL_ERROR);
+    CronetException cronetException = createTestCronetException();
+
+    UrlResponseInfo firstLogged =
+        runGatedNormalThenCancelledLowAndReturnFirstLogged(
+            Options.builder().setDiscardBuffersOnCancel(true).build(),
+            normalResponseInfo,
+            failedResponseInfo,
+            lowCallback -> lowCallback.onFailed(request, failedResponseInfo, cronetException));
+
+    assertThat(firstLogged).isSameInstanceAs(failedResponseInfo);
+    verifyNoInteractions(callback);
+  }
+
+  @Test
+  public void onFailed_afterCancel_withDiscardDisabled_runsInNormalPriorityOrder()
+      throws Exception {
+    UrlResponseInfo normalResponseInfo = getInfo(8, HttpURLConnection.HTTP_OK);
+    UrlResponseInfo failedResponseInfo = getInfo(20, HttpURLConnection.HTTP_INTERNAL_ERROR);
+    CronetException cronetException = createTestCronetException();
+
+    UrlResponseInfo firstLogged =
+        runGatedNormalThenCancelledLowAndReturnFirstLogged(
+            Options.builder().build(),
+            normalResponseInfo,
+            failedResponseInfo,
+            lowCallback -> lowCallback.onFailed(request, failedResponseInfo, cronetException));
+
+    assertThat(firstLogged).isSameInstanceAs(normalResponseInfo);
+    verifyNoInteractions(callback);
+  }
+
+  private void runCancelledFailure(Options options) throws Exception {
+    ShadowLog.clear();
+    GlideExecutor executor = createManagedSingleThreadExecutor();
+    ChromiumRequestSerializer requestSerializer =
+        new ChromiumRequestSerializer(
+            cronetRequestFactory, /* dataLogger= */ null, executor, options);
+    DataFetcher<ByteBuffer> targetFetcher = createFetcher(requestSerializer);
+    UrlResponseInfo responseInfo = getInfo(8, HttpURLConnection.HTTP_INTERNAL_ERROR);
+
+    Callback requestCallback = startLoad(targetFetcher, callback);
+    requestCallback.onResponseStarted(request, responseInfo);
+    targetFetcher.cancel();
+    requestCallback.onFailed(request, responseInfo, createTestCronetException());
+    drainExecutor(executor);
+  }
+
+  @Test
+  public void onFailed_afterCancel_withDiscardEnabled_treatsAsCancelledWithoutWarningLog()
+      throws Exception {
+    runCancelledFailure(Options.builder().setDiscardBuffersOnCancel(true).build());
+
+    assertThat(
+            ShadowLog.getLogsForTag("ChromiumSerializer").stream()
+                .filter(logItem -> logItem.type == Log.WARN))
+        .isEmpty();
+    verifyNoInteractions(callback);
+  }
+
+  @Test
+  public void onFailed_afterCancel_withDiscardDisabled_logsWarning() throws Exception {
+    runCancelledFailure(Options.builder().build());
+
+    assertThat(
+            ShadowLog.getLogsForTag("ChromiumSerializer").stream()
+                .filter(logItem -> logItem.type == Log.WARN))
+        .hasSize(1);
+    verifyNoInteractions(callback);
+  }
+
+  @Test
+  public void onSucceeded_withDiscardEnabled_coalescesMultipleChunks() throws Exception {
+    GlideExecutor executor = createManagedSingleThreadExecutor();
+    byte[] firstChunkBytes = "hello".getBytes(StandardCharsets.UTF_8);
+    byte[] secondChunkBytes = " world".getBytes(StandardCharsets.UTF_8);
+    DataFetcher<ByteBuffer> discardFetcher =
+        createFetcher(createDiscardOnCancelSerializer(executor));
+    UrlResponseInfo responseInfo =
+        getInfo(firstChunkBytes.length + secondChunkBytes.length, HttpURLConnection.HTTP_OK);
+
+    Callback requestCallback = startLoad(discardFetcher, callback);
+    requestCallback.onResponseStarted(request, responseInfo);
+    requestCallback.onReadCompleted(request, responseInfo, directBufferWithBytes(firstChunkBytes));
+    requestCallback.onReadCompleted(request, responseInfo, directBufferWithBytes(secondChunkBytes));
+    requestCallback.onSucceeded(request, responseInfo);
+    drainExecutor(executor);
+
+    ArgumentCaptor<ByteBuffer> resultCaptor = ArgumentCaptor.forClass(ByteBuffer.class);
+    verify(callback).onDataReady(resultCaptor.capture());
+    byte[] actualBytes = new byte[resultCaptor.getValue().remaining()];
+    resultCaptor.getValue().get(actualBytes);
+    assertThat(new String(actualBytes, StandardCharsets.UTF_8)).isEqualTo("hello world");
+  }
+
+  @Test
+  public void onFailed_whenNotCancelledWithDiscardEnabled_deliversCronetException()
+      throws Exception {
+    GlideExecutor executor = createManagedSingleThreadExecutor();
+    CronetException cronetException = createTestCronetException();
+    DataFetcher<ByteBuffer> discardFetcher =
+        createFetcher(createDiscardOnCancelSerializer(executor));
+    UrlResponseInfo responseInfo = getInfo(8, HttpURLConnection.HTTP_OK);
+
+    Callback requestCallback = startLoad(discardFetcher, callback);
+    requestCallback.onResponseStarted(request, responseInfo);
+    requestCallback.onFailed(request, responseInfo, cronetException);
+    drainExecutor(executor);
+
+    verify(callback).onLoadFailed(cronetException);
+  }
+
+  @Test
+  public void cancel_oneOfTwoListenersWithDiscardEnabled_keepsRequestActiveAndNotifiesRemaining()
+      throws Exception {
+    GlideExecutor executor = createManagedSingleThreadExecutor();
+    byte[] bodyBytes = "payload".getBytes(StandardCharsets.UTF_8);
+    ChromiumRequestSerializer discardSerializer = createDiscardOnCancelSerializer(executor);
+    DataFetcher<ByteBuffer> firstFetcher = createFetcher(discardSerializer);
+    DataFetcher<ByteBuffer> secondFetcher = createFetcher(discardSerializer);
+    UrlResponseInfo responseInfo = getInfo(bodyBytes.length, HttpURLConnection.HTTP_OK);
+
+    Callback requestCallback = startLoad(firstFetcher, firstCallback);
+    secondFetcher.loadData(Priority.HIGH, secondCallback);
+    requestCallback.onResponseStarted(request, responseInfo);
+    requestCallback.onReadCompleted(request, responseInfo, directBufferWithBytes(bodyBytes));
+    firstFetcher.cancel();
+    verify(request, never()).cancel();
+
+    requestCallback.onSucceeded(request, responseInfo);
+    drainExecutor(executor);
+
+    verifyNoInteractions(firstCallback);
+    verify(secondCallback).onDataReady(any());
+  }
+
+  @Test
+  public void onRedirectReceived_whenActiveWithDiscardEnabled_followsRedirect() throws Exception {
+    Callback requestCallback =
+        startLoad(createFetcher(createDiscardOnCancelSerializer()), callback);
+
+    requestCallback.onRedirectReceived(
+        request, getInfo(0, HttpURLConnection.HTTP_MOVED_TEMP), "http://redirect.example");
+
+    verify(request).followRedirect();
+    verify(request, never()).cancel();
+  }
+
+  @Test
+  public void onRedirectReceived_afterCancelWithDiscardEnabled_cancelsWithoutFollowingRedirect()
+      throws Exception {
+    DataFetcher<ByteBuffer> discardFetcher = createFetcher(createDiscardOnCancelSerializer());
+    Callback requestCallback = startLoad(discardFetcher, callback);
+    discardFetcher.cancel();
+    clearInvocations(request);
+
+    requestCallback.onRedirectReceived(
+        request, getInfo(0, HttpURLConnection.HTTP_MOVED_TEMP), "http://redirect.example");
+
+    verify(request).cancel();
+    verify(request, never()).followRedirect();
+  }
+
+  @Test
+  public void onResponseStarted_whenCancelledBeforeResponse_skipsHeaderInspectionAndCancels()
+      throws Exception {
+    DataFetcher<ByteBuffer> discardFetcher = createFetcher(createDiscardOnCancelSerializer());
+    Callback requestCallback = startLoad(discardFetcher, callback);
+    discardFetcher.cancel();
+    clearInvocations(request);
+    UrlResponseInfo responseInfo = spy(getInfo(16, HttpURLConnection.HTTP_OK));
+
+    requestCallback.onResponseStarted(request, responseInfo);
+
+    verify(responseInfo, never()).getAllHeaders();
+    verify(request, never()).read(any());
+    verify(request).cancel();
+  }
+
+  @Test
+  public void onResponseStarted_whenCancelledDuringInitialAllocation_skipsReadAndCancels()
+      throws Exception {
+    DataFetcher<ByteBuffer> discardFetcher = createFetcher(createDiscardOnCancelSerializer());
+    Callback requestCallback = startLoad(discardFetcher, callback);
+    UrlResponseInfo responseInfo = spy(getInfo(16, HttpURLConnection.HTTP_OK));
+    doAnswer(invocation -> {
+          discardFetcher.cancel();
+          return invocation.callRealMethod();
+        })
+        .when(responseInfo)
+        .getAllHeaders();
+
+    requestCallback.onResponseStarted(request, responseInfo);
+
+    verify(request, never()).read(any());
+    verify(request, times(2)).cancel();
+  }
+
+  @Test
+  public void onSucceeded_afterCancelWithDiscardEnabled_expeditesCleanupAheadOfNormalRequest()
+      throws Exception {
+    UrlResponseInfo normalResponseInfo = getInfo(8, HttpURLConnection.HTTP_OK);
+    UrlResponseInfo cancelledResponseInfo = getInfo(16, HttpURLConnection.HTTP_OK);
+
+    UrlResponseInfo firstLogged =
+        runGatedNormalThenCancelledLowAndReturnFirstLogged(
+            Options.builder().setDiscardBuffersOnCancel(true).build(),
+            normalResponseInfo,
+            cancelledResponseInfo,
+            lowCallback -> lowCallback.onSucceeded(request, cancelledResponseInfo));
+
+    assertThat(firstLogged).isSameInstanceAs(cancelledResponseInfo);
+    verifyNoInteractions(callback);
+  }
+
+  @Test
+  public void onReadCompleted_whenCancelledDuringChunkAllocation_cancelsWithoutThrowing()
+      throws Exception {
+    AtomicInteger allocationCount = new AtomicInteger();
+    AtomicReference<DataFetcher<ByteBuffer>> fetcherRef = new AtomicReference<>();
+    DataFetcher<ByteBuffer> discardFetcher =
+        createFetcher(
+            createDiscardOnCancelSerializerWithAllocator(capacity -> {
+              if (allocationCount.incrementAndGet() == 2) {
+                fetcherRef.get().cancel();
+              }
+              return ByteBuffer.allocateDirect(capacity);
+            }));
+    fetcherRef.set(discardFetcher);
+    UrlResponseInfo responseInfo = getInfo(8, HttpURLConnection.HTTP_OK);
+    Callback requestCallback = startLoad(discardFetcher, callback);
+    requestCallback.onResponseStarted(request, responseInfo);
+    clearInvocations(request);
+
+    requestCallback.onReadCompleted(request, responseInfo, directBufferAtPosition(8, 8));
+
+    verify(request, never()).read(any());
+    verify(request, times(2)).cancel();
+  }
+
+  @Test
+  public void onReadCompleted_whenAllocatorThrowsIllegalStateExceptionWithoutCancel_rethrows()
+      throws Exception {
+    AtomicInteger allocationCount = new AtomicInteger();
+    DataFetcher<ByteBuffer> discardFetcher =
+        createFetcher(
+            createDiscardOnCancelSerializerWithAllocator(capacity -> {
+              if (allocationCount.incrementAndGet() == 2) {
+                throw new IllegalStateException("unexpected state");
+              }
+              return ByteBuffer.allocateDirect(capacity);
+            }));
+    UrlResponseInfo responseInfo = getInfo(8, HttpURLConnection.HTTP_OK);
+    Callback requestCallback = startLoad(discardFetcher, callback);
+    requestCallback.onResponseStarted(request, responseInfo);
+    ByteBuffer fullChunk = directBufferAtPosition(8, 8);
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> requestCallback.onReadCompleted(request, responseInfo, fullChunk));
+  }
+
+  @Test
+  public void startRequest_whenCompletedSynchronouslyBeforeStartReturns_doesNotCancelRequest() {
+    GlideExecutor executor = createManagedSingleThreadExecutor();
+    DataFetcher<ByteBuffer> discardFetcher =
+        createFetcher(createDiscardOnCancelSerializer(executor));
+    doAnswer(invocation -> {
+          Callback requestCallback = urlRequestListenerCaptor.getValue();
+          requestCallback.onCanceled(request, getInfo(0, HttpURLConnection.HTTP_OK));
+          drainExecutor(executor);
+          return null;
+        })
+        .when(request)
+        .start();
+
+    discardFetcher.loadData(Priority.HIGH, callback);
+
+    verify(request, never()).cancel();
+  }
+
+  @Test
+  public void loadData_sequentialRequestsWithDiscardEnabled_doesNotReuseUnpooledJobs()
+      throws Exception {
+    GlideExecutor executor = createManagedSingleThreadExecutor();
+    ChromiumRequestSerializer discardSerializer = createDiscardOnCancelSerializer(executor);
+    DataFetcher<ByteBuffer> firstFetcher = createFetcher(discardSerializer);
+    DataFetcher<ByteBuffer> secondFetcher = createFetcher(discardSerializer);
+
+    Callback firstJobCallback = startLoad(firstFetcher, firstCallback);
+    firstJobCallback.onCanceled(request, getInfo(0, HttpURLConnection.HTTP_OK));
+    drainExecutor(executor);
+
+    Callback secondJobCallback = startLoad(secondFetcher, secondCallback);
+    assertThat(secondJobCallback).isNotSameInstanceAs(firstJobCallback);
   }
 
   private static Map<String, String> anyHeaders() {
