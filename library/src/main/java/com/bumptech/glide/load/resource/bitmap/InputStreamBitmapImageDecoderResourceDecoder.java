@@ -92,6 +92,9 @@ public final class InputStreamBitmapImageDecoderResourceDecoder
     if (rejectExplicitVideoFrames && ImageDecoderSupport.hasExplicitVideoFrame(options)) {
       return false;
     }
+    if (ImageDecoderSupport.hasRawImageHeader(source)) {
+      return false;
+    }
     if (!useArrayPool) {
       return true;
     }

@@ -68,7 +68,7 @@ public final class ByteBufferBitmapImageDecoderResourceDecoder
     if (rejectExplicitVideoFrames && ImageDecoderSupport.hasExplicitVideoFrame(options)) {
       return false;
     }
-    return true;
+    return !ImageDecoderSupport.hasRawImageHeader(source);
   }
 
   @Override
