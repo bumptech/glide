@@ -30,6 +30,7 @@ import java.util.Locale;
 @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
 public final class UriBitmapImageDecoderResourceDecoder implements ResourceDecoder<Uri, Bitmap> {
   private static final String TAG = "UriBitmapDecoder";
+
   private final Context context;
   private final BitmapImageDecoderResourceDecoder wrapped =
       new BitmapImageDecoderResourceDecoder(/* floorTargetSizeToOnePixel= */ true);
@@ -88,7 +89,10 @@ public final class UriBitmapImageDecoderResourceDecoder implements ResourceDecod
       // but we reject null MIME types for content/file URIs to be safe.
       return ContentResolver.SCHEME_ANDROID_RESOURCE.equals(scheme);
     }
-    return mimeType.startsWith("image/") && !mimeType.equals("image/gif");
+    return mimeType.startsWith("image/")
+        && !mimeType.equals("image/gif")
+        // RAW files are decoded without their orientation. See ImageDecoderSupport.
+        && !ImageDecoderSupport.isRawImageMimeType(mimeType);
   }
 
   @Nullable
