@@ -163,15 +163,25 @@ final class ChromiumRequestSerializer {
         Log.v(TAG, "Fetching image url using cronet" + " url: " + glideUrl);
       }
       job.priority = priority;
-      final UrlRequest cronetRequest =
-          requestFactory
-              .newRequest(
-                  glideUrl.toStringUrl(),
-                  GLIDE_TO_CHROMIUM_PRIORITY.get(priority),
-                  glideUrl.getHeaders(),
-                  job)
-              .build();
-      cronetRequest.start();
+      final UrlRequest cronetRequest;
+      if (options.catchBufferOutOfMemoryError()) {
+        try {
+          cronetRequest = buildAndStartCronetRequest(job);
+        } catch (RuntimeException | OutOfMemoryError error) {
+          job.onStartFailed(error);
+          return;
+        }
+      } else {
+        cronetRequest =
+            requestFactory
+                .newRequest(
+                    glideUrl.toStringUrl(),
+                    GLIDE_TO_CHROMIUM_PRIORITY.get(priority),
+                    glideUrl.getHeaders(),
+                    job)
+                .build();
+        cronetRequest.start();
+      }
 
       // It's possible we will be cancelled between adding the job to the job list and starting the
       // corresponding request. We don't want to hold a lock while starting the request, because
@@ -196,8 +206,23 @@ final class ChromiumRequestSerializer {
     }
   }
 
+  private UrlRequest buildAndStartCronetRequest(Job job) {
+    UrlRequest cronetRequest =
+        requestFactory
+            .newRequest(
+                job.glideUrl.toStringUrl(),
+                GLIDE_TO_CHROMIUM_PRIORITY.get(job.priority),
+                job.glideUrl.getHeaders(),
+                job)
+            .build();
+    cronetRequest.start();
+    return cronetRequest;
+  }
+
   private boolean guardJobIdentity() {
-    return options.guardActiveJobEviction() || options.discardBuffersOnCancel();
+    return options.guardActiveJobEviction()
+        || options.discardBuffersOnCancel()
+        || options.catchBufferOutOfMemoryError();
   }
 
   private static IOException getExceptionIfFailed(
@@ -240,6 +265,10 @@ final class ChromiumRequestSerializer {
     private boolean isCancelled;
 
     @GuardedBy("ChromiumRequestSerializer.this")
+    @Nullable
+    private IOException readFailureException;
+
+    @GuardedBy("ChromiumRequestSerializer.this")
     private boolean isFinished;
 
     private BufferQueue.Builder builder;
@@ -271,7 +300,7 @@ final class ChromiumRequestSerializer {
         if (isFinished) {
           return false;
         }
-        if (options.guardActiveJobEviction() && generation != expectedGeneration) {
+        if (guardJobIdentity() && generation != expectedGeneration) {
           // generation only increments in clearListeners() when onRequestFinished returns this Job
           // to jobPool:
           // 1. cronetRequest has already completed, failed, or been cancelled, so we no longer need
@@ -288,6 +317,24 @@ final class ChromiumRequestSerializer {
       }
     }
 
+    void onStartFailed(Throwable cause) {
+      List<Listener> toNotify = null;
+      synchronized (ChromiumRequestSerializer.this) {
+        if (!isFinished && !isCancelled) {
+          isFinished = true;
+          if (jobs.get(glideUrl) == this) {
+            jobs.remove(glideUrl);
+          }
+          toNotify = new ArrayList<>(listeners);
+          listeners.clear();
+        }
+      }
+      Exception failure = cause instanceof Exception ? (Exception) cause : new IOException(cause);
+      for (int i = 0; toNotify != null && i < toNotify.size(); i++) {
+        toNotify.get(i).onRequestFailed(failure);
+      }
+    }
+
     void removeListener(Listener listener) {
       UrlRequest requestToCancel = null;
       BufferQueue.DiscardableBuilder builderToDiscard = null;
@@ -296,6 +343,9 @@ final class ChromiumRequestSerializer {
         // remove the listener here because that listener is actually for a previous request. Since
         // that race is harmless, we simply ignore it.
         if (options.discardBuffersOnCancel() && (isFinished || isCancelled)) {
+          return;
+        }
+        if (options.catchBufferOutOfMemoryError() && isFinished) {
           return;
         }
         boolean removed = listeners.remove(listener);
@@ -345,7 +395,18 @@ final class ChromiumRequestSerializer {
           return;
         }
         BufferQueue.DiscardableBuilder newBuilder = BufferQueue.discardableBuilder(bufferAllocator);
-        ByteBuffer firstBuffer = newBuilder.getFirstBuffer(info);
+        final ByteBuffer firstBuffer;
+        if (options.catchBufferOutOfMemoryError()) {
+          try {
+            firstBuffer = newBuilder.getFirstBuffer(info);
+          } catch (RuntimeException | OutOfMemoryError error) {
+            newBuilder.discard();
+            recordReadFailureAndCancel(request, "Initial buffer alloc failed", error);
+            return;
+          }
+        } else {
+          firstBuffer = newBuilder.getFirstBuffer(info);
+        }
         boolean cancelled;
         synchronized (ChromiumRequestSerializer.this) {
           cancelled = isCancelled;
@@ -361,7 +422,20 @@ final class ChromiumRequestSerializer {
         request.read(firstBuffer);
         return;
       }
-      builder = BufferQueue.builder();
+      if (options.catchBufferOutOfMemoryError()) {
+        BufferQueue.Builder newBuilder = BufferQueue.builder(bufferAllocator);
+        final ByteBuffer firstBuffer;
+        try {
+          firstBuffer = newBuilder.getFirstBuffer(info);
+        } catch (RuntimeException | OutOfMemoryError error) {
+          recordReadFailureAndCancel(request, "Initial buffer alloc failed", error);
+          return;
+        }
+        builder = newBuilder;
+        request.read(firstBuffer);
+        return;
+      }
+      builder = BufferQueue.builder(bufferAllocator);
       request.read(builder.getFirstBuffer(info));
     }
 
@@ -383,8 +457,18 @@ final class ChromiumRequestSerializer {
             // running outside the serializer lock; fall through to cancel the Cronet request
             // cleanly instead of propagating a CallbackException to Cronet.
             if (!isCancelled()) {
+              if (options.catchBufferOutOfMemoryError()) {
+                recordReadFailureAndCancel(urlRequest, "Chunk buffer alloc failed", e);
+                return;
+              }
               throw e;
             }
+          } catch (RuntimeException | OutOfMemoryError error) {
+            if (!options.catchBufferOutOfMemoryError()) {
+              throw error;
+            }
+            recordReadFailureAndCancel(urlRequest, "Chunk buffer alloc failed", error);
+            return;
           }
           if (next != null && !isCancelled()) {
             urlRequest.read(next);
@@ -392,6 +476,19 @@ final class ChromiumRequestSerializer {
           }
         }
         urlRequest.cancel();
+        return;
+      }
+      if (options.catchBufferOutOfMemoryError()) {
+        final ByteBuffer next;
+        try {
+          next = builder == null ? null : builder.getNextBuffer(byteBuffer);
+        } catch (RuntimeException | OutOfMemoryError error) {
+          recordReadFailureAndCancel(urlRequest, "Chunk buffer alloc failed", error);
+          return;
+        }
+        if (next != null) {
+          urlRequest.read(next);
+        }
         return;
       }
       urlRequest.read(builder.getNextBuffer(byteBuffer));
@@ -406,22 +503,7 @@ final class ChromiumRequestSerializer {
               new PriorityRunnable(completionPriority(cancelled)) {
                 @Override
                 public void run() {
-                  if (options.discardBuffersOnCancel()) {
-                    BufferQueue.DiscardableBuilder localBuilder = claimBuilderForSucceeded();
-                    if (localBuilder == null) {
-                      onRequestFinished(
-                          info, /* e= */ null, /* wasCancelled= */ true, /* buffer= */ null);
-                      return;
-                    }
-                    ByteBuffer coalesced = localBuilder.build().coalesceToBuffer();
-                    onRequestFinished(info, /* e= */ null, /* wasCancelled= */ false, coalesced);
-                    return;
-                  }
-                  onRequestFinished(
-                      info,
-                      /* e= */ null,
-                      /* wasCancelled= */ false,
-                      builder.build().coalesceToBuffer());
+                  runSucceeded(info);
                 }
               });
     }
@@ -455,10 +537,91 @@ final class ChromiumRequestSerializer {
               new PriorityRunnable(completionPriority(/* expedite= */ true)) {
                 @Override
                 public void run() {
+                  if (options.catchBufferOutOfMemoryError()) {
+                    IOException failure = readFailureException();
+                    onRequestFinished(
+                        urlResponseInfo,
+                        /* e= */ failure,
+                        /* wasCancelled= */ failure == null,
+                        /* buffer= */ null);
+                    return;
+                  }
                   onRequestFinished(
                       urlResponseInfo, /* e= */ null, /* wasCancelled= */ true, /* buffer= */ null);
                 }
               });
+    }
+
+    private void recordReadFailureAndCancel(
+        UrlRequest urlRequest, String message, Throwable cause) {
+      BufferQueue.DiscardableBuilder builderToDiscard = null;
+      synchronized (ChromiumRequestSerializer.this) {
+        if (!isCancelled) {
+          readFailureException = new IOException(message, cause);
+        }
+        if (options.discardBuffersOnCancel()) {
+          builderToDiscard = discardableBuilder;
+          discardableBuilder = null;
+        }
+      }
+      builder = null;
+      if (builderToDiscard != null) {
+        builderToDiscard.discard();
+      }
+      urlRequest.cancel();
+    }
+
+    @Nullable
+    private IOException readFailureException() {
+      synchronized (ChromiumRequestSerializer.this) {
+        return readFailureException;
+      }
+    }
+
+    private void finishCoalesce(BufferQueue queue, UrlResponseInfo info) {
+      if (!options.catchBufferOutOfMemoryError()) {
+        onRequestFinished(info, /* e= */ null, /* wasCancelled= */ false, queue.coalesceToBuffer());
+        return;
+      }
+      final ByteBuffer coalesced;
+      try {
+        coalesced = queue.coalesceToBuffer();
+      } catch (RuntimeException | OutOfMemoryError error) {
+        onRequestFinished(
+            info,
+            /* e= */ new IOException("Coalesce failed", error),
+            /* wasCancelled= */ false,
+            /* buffer= */ null);
+        return;
+      }
+      onRequestFinished(info, /* e= */ null, /* wasCancelled= */ false, coalesced);
+    }
+
+    private void runSucceeded(UrlResponseInfo info) {
+      if (options.discardBuffersOnCancel()) {
+        BufferQueue.DiscardableBuilder localBuilder = claimBuilderForSucceeded();
+        if (localBuilder == null) {
+          IOException failure =
+              options.catchBufferOutOfMemoryError() ? readFailureException() : null;
+          onRequestFinished(
+              info, /* e= */ failure, /* wasCancelled= */ failure == null, /* buffer= */ null);
+          return;
+        }
+        finishCoalesce(localBuilder.build(), info);
+        return;
+      }
+      if (options.catchBufferOutOfMemoryError()) {
+        if (builder == null) {
+          IOException failure = readFailureException();
+          onRequestFinished(
+              info, /* e= */ failure, /* wasCancelled= */ failure == null, /* buffer= */ null);
+          return;
+        }
+        finishCoalesce(builder.build(), info);
+        return;
+      }
+      onRequestFinished(
+          info, /* e= */ null, /* wasCancelled= */ false, builder.build().coalesceToBuffer());
     }
 
     private boolean isCancelled() {
@@ -492,12 +655,9 @@ final class ChromiumRequestSerializer {
     }
 
     private void onRequestFinished(
-        UrlResponseInfo info,
-        @Nullable CronetException e,
-        boolean wasCancelled,
-        ByteBuffer buffer) {
+        UrlResponseInfo info, @Nullable IOException e, boolean wasCancelled, ByteBuffer buffer) {
       synchronized (ChromiumRequestSerializer.this) {
-        if (options.discardBuffersOnCancel()) {
+        if (options.discardBuffersOnCancel() || options.catchBufferOutOfMemoryError()) {
           isFinished = true;
           request = null;
           wasCancelled = wasCancelled || isCancelled;
@@ -592,6 +752,10 @@ final class ChromiumRequestSerializer {
         listeners.clear();
         request = null;
         isCancelled = false;
+        if (options.catchBufferOutOfMemoryError()) {
+          isFinished = false;
+          readFailureException = null;
+        }
       }
     }
   }

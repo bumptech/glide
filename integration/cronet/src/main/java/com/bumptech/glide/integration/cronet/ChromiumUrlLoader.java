@@ -34,10 +34,12 @@ public final class ChromiumUrlLoader<T> implements ModelLoader<GlideUrl, T> {
 
     private final boolean guardActiveJobEviction;
     private final boolean discardBuffersOnCancel;
+    private final boolean catchBufferOutOfMemoryError;
 
     private Options(Builder builder) {
       this.guardActiveJobEviction = builder.guardActiveJobEviction;
       this.discardBuffersOnCancel = builder.discardBuffersOnCancel;
+      this.catchBufferOutOfMemoryError = builder.catchBufferOutOfMemoryError;
     }
 
     /** Creates a new {@link Builder} with all opt-in options disabled by default. */
@@ -53,10 +55,15 @@ public final class ChromiumUrlLoader<T> implements ModelLoader<GlideUrl, T> {
       return discardBuffersOnCancel;
     }
 
+    boolean catchBufferOutOfMemoryError() {
+      return catchBufferOutOfMemoryError;
+    }
+
     /** Builder for {@link Options}. */
     public static final class Builder {
       private boolean guardActiveJobEviction;
       private boolean discardBuffersOnCancel;
+      private boolean catchBufferOutOfMemoryError;
 
       private Builder() {}
 
@@ -78,6 +85,20 @@ public final class ChromiumUrlLoader<T> implements ModelLoader<GlideUrl, T> {
       @CanIgnoreReturnValue
       public Builder setDiscardBuffersOnCancel(boolean enabled) {
         this.discardBuffersOnCancel = enabled;
+        return this;
+      }
+
+      /**
+       * Sets whether {@link OutOfMemoryError} and {@link RuntimeException} thrown during Cronet
+       * request creation or start, {@link BufferQueue} allocation, or response coalescing are
+       * caught instead of crashing the callback or executor thread. When enabled, queued buffers
+       * are discarded, the in-flight request is cancelled, active job tracking is cleaned up (with
+       * active job eviction guarding enabled), and listeners are notified via {@code
+       * onRequestFailed} with an {@link java.io.IOException}.
+       */
+      @CanIgnoreReturnValue
+      public Builder setCatchBufferOutOfMemoryError(boolean enabled) {
+        this.catchBufferOutOfMemoryError = enabled;
         return this;
       }
 
