@@ -47,7 +47,7 @@ public interface BitmapPool {
    * faster. When in doubt, use this method to ensure correctness.
    *
    * <pre>
-   *     Implementations can should clear out every returned Bitmap using the following:
+   *     Implementations should clear out every returned Bitmap using the following:
    *
    * {@code
    * bitmap.eraseColor(Color.TRANSPARENT);
