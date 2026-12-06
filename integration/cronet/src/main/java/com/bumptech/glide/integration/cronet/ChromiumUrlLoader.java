@@ -1,6 +1,9 @@
 package com.bumptech.glide.integration.cronet;
 
+import androidx.annotation.GuardedBy;
 import androidx.annotation.Nullable;
+import com.bumptech.glide.Priority;
+import com.bumptech.glide.Registry;
 import com.bumptech.glide.load.data.DataFetcher;
 import com.bumptech.glide.load.engine.executor.GlideExecutor;
 import com.bumptech.glide.load.model.GlideUrl;
@@ -12,6 +15,8 @@ import com.google.common.base.Preconditions;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.util.List;
+import java.util.PriorityQueue;
 
 /**
  * A {@link com.bumptech.glide.load.model.ModelLoader} for loading urls using cronet.
@@ -22,6 +27,82 @@ import java.nio.ByteBuffer;
  * @param <T> The type of data this loader will load.
  */
 public final class ChromiumUrlLoader<T> implements ModelLoader<GlideUrl, T> {
+
+  /** Priority-ordered limiter bounding simultaneous in-flight Cronet requests across loaders. */
+  public static final class ConcurrencyLimiter {
+    private final int maxConcurrentRequests;
+
+    @GuardedBy("this")
+    private final PriorityQueue<PendingJob> pendingJobs = new PriorityQueue<>();
+
+    @GuardedBy("this")
+    private int inFlightRequests;
+
+    @GuardedBy("this")
+    private long nextSequenceNumber;
+
+    private ConcurrencyLimiter(int max) {
+      Preconditions.checkArgument(max > 0);
+      this.maxConcurrentRequests = max;
+    }
+
+    /** Creates a limiter allowing at most {@code maxConcurrentRequests} simultaneous requests. */
+    public static ConcurrencyLimiter create(int maxConcurrentRequests) {
+      return new ConcurrencyLimiter(maxConcurrentRequests);
+    }
+
+    synchronized boolean tryAcquireOrEnqueue(PendingJob job, Priority initialPriority) {
+      job.priority = initialPriority;
+      job.sequenceNumber = nextSequenceNumber++;
+      if (inFlightRequests < maxConcurrentRequests) {
+        inFlightRequests++;
+        return true;
+      }
+      job.enqueued = true;
+      pendingJobs.offer(job);
+      return false;
+    }
+
+    synchronized void maybePromote(PendingJob job, Priority newPriority) {
+      if (job.enqueued && newPriority.compareTo(job.priority) < 0) {
+        pendingJobs.remove(job);
+        job.priority = newPriority;
+        pendingJobs.offer(job);
+      }
+    }
+
+    synchronized boolean removePending(PendingJob job) {
+      boolean wasEnqueued = job.enqueued;
+      job.enqueued = false;
+      return wasEnqueued && pendingJobs.remove(job);
+    }
+
+    @Nullable
+    synchronized PendingJob releaseAndPollNext() {
+      PendingJob next = pendingJobs.poll();
+      if (next != null) {
+        next.enqueued = false;
+        return next;
+      }
+      inFlightRequests--;
+      return null;
+    }
+
+    abstract static class PendingJob implements Comparable<PendingJob> {
+      Priority priority = Priority.NORMAL;
+      long sequenceNumber;
+      boolean enqueued;
+
+      @Override
+      public final int compareTo(PendingJob other) {
+        int diff = this.priority.compareTo(other.priority);
+        return diff != 0 ? diff : Long.compare(this.sequenceNumber, other.sequenceNumber);
+      }
+
+      @Nullable
+      abstract PendingJob onDequeuedWithSlot();
+    }
+  }
 
   /**
    * Opt-in behavioral configuration for {@link ChromiumUrlLoader} factories.
@@ -35,11 +116,13 @@ public final class ChromiumUrlLoader<T> implements ModelLoader<GlideUrl, T> {
     private final boolean guardActiveJobEviction;
     private final boolean discardBuffersOnCancel;
     private final boolean catchBufferOutOfMemoryError;
+    @Nullable private final ConcurrencyLimiter concurrencyLimiter;
 
     private Options(Builder builder) {
       this.guardActiveJobEviction = builder.guardActiveJobEviction;
       this.discardBuffersOnCancel = builder.discardBuffersOnCancel;
       this.catchBufferOutOfMemoryError = builder.catchBufferOutOfMemoryError;
+      this.concurrencyLimiter = builder.concurrencyLimiter;
     }
 
     /** Creates a new {@link Builder} with all opt-in options disabled by default. */
@@ -59,11 +142,17 @@ public final class ChromiumUrlLoader<T> implements ModelLoader<GlideUrl, T> {
       return catchBufferOutOfMemoryError;
     }
 
+    @Nullable
+    ConcurrencyLimiter concurrencyLimiter() {
+      return concurrencyLimiter;
+    }
+
     /** Builder for {@link Options}. */
     public static final class Builder {
       private boolean guardActiveJobEviction;
       private boolean discardBuffersOnCancel;
       private boolean catchBufferOutOfMemoryError;
+      @Nullable private ConcurrencyLimiter concurrencyLimiter;
 
       private Builder() {}
 
@@ -102,6 +191,32 @@ public final class ChromiumUrlLoader<T> implements ModelLoader<GlideUrl, T> {
         return this;
       }
 
+      /**
+       * Sets a positive cap on simultaneous in-flight Cronet requests by creating a {@link
+       * ConcurrencyLimiter} shared by loaders built from this {@link Options} instance (use {@link
+       * #setConcurrencyLimiter} to share across {@link Options} instances). Excess requests queue
+       * in Glide {@link Priority} order (FIFO within a priority), promote when a higher-priority
+       * request arrives for the same URL, are removed immediately on cancel, use unpooled job
+       * lifecycles, and implicitly guard active job eviction.
+       */
+      @CanIgnoreReturnValue
+      public Builder setMaxConcurrentRequests(int maxConcurrentRequests) {
+        this.concurrencyLimiter = ConcurrencyLimiter.create(maxConcurrentRequests);
+        return this;
+      }
+
+      /**
+       * Sets a shared {@link ConcurrencyLimiter} (or {@code null} for unbounded concurrency). When
+       * non-null, excess requests queue in Glide {@link Priority} order (FIFO within a priority),
+       * promote on higher-priority callers for the same URL, are removed immediately on cancel, use
+       * unpooled job lifecycles, and implicitly guard active job eviction.
+       */
+      @CanIgnoreReturnValue
+      public Builder setConcurrencyLimiter(@Nullable ConcurrencyLimiter concurrencyLimiter) {
+        this.concurrencyLimiter = concurrencyLimiter;
+        return this;
+      }
+
       /** Builds an immutable {@link Options} instance. */
       public Options build() {
         return new Options(this);
@@ -109,8 +224,65 @@ public final class ChromiumUrlLoader<T> implements ModelLoader<GlideUrl, T> {
     }
   }
 
+  /**
+   * Replaces any existing {@link ChromiumUrlLoader} registrations for {@link ByteBuffer} and {@link
+   * InputStream} in {@code registry} with new factories configured with {@code options}, preserving
+   * each existing loader's {@link CronetRequestFactory}, {@link DataLogger}, and executor
+   * configuration.
+   *
+   * <p>Replaces all registered {@code (GlideUrl, ByteBuffer)} factories before {@code (GlideUrl,
+   * InputStream)} factories via {@link Registry#replace}, which appends each replacement in call
+   * order so {@link ByteBufferFactory} remains ahead of {@link StreamFactory}.
+   */
+  @CanIgnoreReturnValue
+  public static boolean applyOptions(Registry registry, Options options) {
+    Preconditions.checkNotNull(registry);
+    Preconditions.checkNotNull(options);
+    List<ModelLoader<GlideUrl, ?>> existingLoaders;
+    try {
+      existingLoaders = registry.getModelLoaders(new GlideUrl("https://localhost"));
+    } catch (Registry.NoModelLoaderAvailableException e) {
+      return false;
+    }
+    ChromiumUrlLoader<?> streamLoader = null;
+    ChromiumUrlLoader<?> byteBufferLoader = null;
+    for (ModelLoader<GlideUrl, ?> loader : existingLoaders) {
+      if (loader instanceof ChromiumUrlLoader<?>) {
+        ChromiumUrlLoader<?> chromiumLoader = (ChromiumUrlLoader<?>) loader;
+        Class<?> dataClass = chromiumLoader.parser.getDataClass();
+        if (dataClass == InputStream.class && streamLoader == null) {
+          streamLoader = chromiumLoader;
+        } else if (dataClass == ByteBuffer.class && byteBufferLoader == null) {
+          byteBufferLoader = chromiumLoader;
+        }
+      }
+    }
+    if (byteBufferLoader != null) {
+      registry.replace(
+          GlideUrl.class,
+          ByteBuffer.class,
+          new ByteBufferFactory(
+              byteBufferLoader.requestSerializer.requestFactory,
+              byteBufferLoader.requestSerializer.dataLogger,
+              byteBufferLoader.executor,
+              options));
+    }
+    if (streamLoader != null) {
+      registry.replace(
+          GlideUrl.class,
+          InputStream.class,
+          new StreamFactory(
+              streamLoader.requestSerializer.requestFactory,
+              streamLoader.requestSerializer.dataLogger,
+              streamLoader.executor,
+              options));
+    }
+    return streamLoader != null || byteBufferLoader != null;
+  }
+
   private final ChromiumRequestSerializer requestSerializer;
   private final ByteBufferParser<T> parser;
+  @Nullable private final GlideExecutor executor;
 
   ChromiumUrlLoader(CronetRequestFactory requestFactory, ByteBufferParser<T> parser) {
     this(parser, requestFactory, null /*dataLogger*/);
@@ -138,6 +310,7 @@ public final class ChromiumUrlLoader<T> implements ModelLoader<GlideUrl, T> {
       @Nullable GlideExecutor executor,
       Options options) {
     this.parser = parser;
+    this.executor = executor;
     requestSerializer =
         new ChromiumRequestSerializer(
             requestFactory, dataLogger, executor, Preconditions.checkNotNull(options));

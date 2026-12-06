@@ -4,6 +4,8 @@ import android.util.Log;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.Nullable;
 import com.bumptech.glide.Priority;
+import com.bumptech.glide.integration.cronet.ChromiumUrlLoader.ConcurrencyLimiter;
+import com.bumptech.glide.integration.cronet.ChromiumUrlLoader.ConcurrencyLimiter.PendingJob;
 import com.bumptech.glide.integration.cronet.ChromiumUrlLoader.Options;
 import com.bumptech.glide.load.HttpException;
 import com.bumptech.glide.load.engine.executor.GlideExecutor;
@@ -22,9 +24,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.chromium.net.CronetException;
 import org.chromium.net.UrlRequest;
-import org.chromium.net.UrlRequest.Callback;
 import org.chromium.net.UrlResponseInfo;
 
 /**
@@ -52,6 +54,12 @@ import org.chromium.net.UrlResponseInfo;
  */
 final class ChromiumRequestSerializer {
   private static final String TAG = "ChromiumSerializer";
+
+  /**
+   * Initial {@link Job#generation} value for unpooled jobs, which are never recycled through {@link
+   * JobPool#put(Job)} and therefore never increment {@code generation}.
+   */
+  private static final int UNPOOLED_JOB_GENERATION = 0;
 
   private static final Map<Priority, Integer> GLIDE_TO_CHROMIUM_PRIORITY =
       new EnumMap<>(Priority.class);
@@ -99,8 +107,8 @@ final class ChromiumRequestSerializer {
   @GuardedBy("this")
   private final Map<GlideUrl, Job> jobs = new HashMap<>();
 
-  private final CronetRequestFactory requestFactory;
-  @Nullable private final DataLogger dataLogger;
+  final CronetRequestFactory requestFactory;
+  @Nullable final DataLogger dataLogger;
   private final Options options;
   private final BufferQueue.BufferAllocator bufferAllocator;
 
@@ -144,6 +152,7 @@ final class ChromiumRequestSerializer {
   }
 
   void startRequest(Priority priority, GlideUrl glideUrl, Listener listener) {
+    ConcurrencyLimiter limiter = options.concurrencyLimiter();
     boolean startNewRequest = false;
     Job job;
     final int jobGeneration;
@@ -151,46 +160,26 @@ final class ChromiumRequestSerializer {
       job = jobs.get(glideUrl);
       if (job == null) {
         startNewRequest = true;
-        boolean unpooled = options.discardBuffersOnCancel();
+        boolean unpooled = isolateJobLifecycle();
         job = unpooled ? jobPool.createUnpooled(glideUrl) : jobPool.get(glideUrl);
+        job.setInitialPriority(priority);
         jobs.put(glideUrl, job);
+      } else if (limiter != null) {
+        job.maybePromotePriority(priority, limiter);
       }
       jobGeneration = job.addListenerAndGetGeneration(listener);
-    }
-
-    if (startNewRequest) {
-      if (Log.isLoggable(TAG, Log.VERBOSE)) {
-        Log.v(TAG, "Fetching image url using cronet" + " url: " + glideUrl);
-      }
-      job.priority = priority;
-      final UrlRequest cronetRequest;
-      if (options.catchBufferOutOfMemoryError()) {
-        try {
-          cronetRequest = buildAndStartCronetRequest(job);
-        } catch (RuntimeException | OutOfMemoryError error) {
-          job.onStartFailed(error);
-          return;
+      if (startNewRequest && limiter != null && job.pendingHandle != null) {
+        startNewRequest = limiter.tryAcquireOrEnqueue(job.pendingHandle, priority);
+        if (startNewRequest && job.occupiesSlot != null) {
+          job.occupiesSlot.set(true);
         }
-      } else {
-        cronetRequest =
-            requestFactory
-                .newRequest(
-                    glideUrl.toStringUrl(),
-                    GLIDE_TO_CHROMIUM_PRIORITY.get(priority),
-                    glideUrl.getHeaders(),
-                    job)
-                .build();
-        cronetRequest.start();
       }
-
-      // It's possible we will be cancelled between adding the job to the job list and starting the
-      // corresponding request. We don't want to hold a lock while starting the request, because
-      // starting the request may block for a while and we need cancellation to happen quickly (it
-      // happens on the main thread). Publish cronetRequest or detect pre-start cancellation under
-      // ChromiumRequestSerializer.this, checking jobGeneration in case start() already finished and
-      // returned this Job to jobPool.
-      if (job.publishRequestOrShouldCancel(jobGeneration, cronetRequest)) {
-        cronetRequest.cancel();
+    }
+    if (startNewRequest) {
+      if (limiter == null) {
+        executeStartRequest(job, jobGeneration, /* promoted= */ false);
+      } else {
+        launchPromotedChain(executeStartRequest(job, jobGeneration, /* promoted= */ false));
       }
     }
   }
@@ -206,12 +195,61 @@ final class ChromiumRequestSerializer {
     }
   }
 
+  @Nullable
+  private PendingJob executeStartRequest(Job job, int jobGeneration, boolean promoted) {
+    if (options.concurrencyLimiter() == null || !job.isCancelled()) {
+      if (Log.isLoggable(TAG, Log.VERBOSE)) {
+        Log.v(TAG, "Fetching image url using cronet" + " url: " + job.glideUrl);
+      }
+      final UrlRequest cronetRequest;
+      if (options.catchBufferOutOfMemoryError()) {
+        try {
+          cronetRequest = buildAndStartCronetRequest(job);
+        } catch (RuntimeException | OutOfMemoryError error) {
+          return job.onStartFailed(error);
+        }
+      } else if (options.concurrencyLimiter() != null) {
+        try {
+          cronetRequest = buildAndStartCronetRequest(job);
+        } catch (RuntimeException | OutOfMemoryError error) {
+          if (promoted) {
+            return job.onStartFailed(error);
+          }
+          launchPromotedChain(job.releaseSlot());
+          throw error;
+        }
+      } else {
+        cronetRequest =
+            requestFactory
+                .newRequest(
+                    job.glideUrl.toStringUrl(),
+                    GLIDE_TO_CHROMIUM_PRIORITY.get(job.priority()),
+                    job.glideUrl.getHeaders(),
+                    job)
+                .build();
+        cronetRequest.start();
+      }
+
+      // It's possible we will be cancelled between adding the job to the job list and starting the
+      // corresponding request. We don't want to hold a lock while starting the request, because
+      // starting the request may block for a while and we need cancellation to happen quickly (it
+      // happens on the main thread). Publish cronetRequest or detect pre-start cancellation under
+      // ChromiumRequestSerializer.this, checking jobGeneration in case start() already finished and
+      // returned this Job to jobPool.
+      if (job.publishRequestOrShouldCancel(jobGeneration, cronetRequest)) {
+        cronetRequest.cancel();
+      }
+      return null;
+    }
+    return job.releaseSlot();
+  }
+
   private UrlRequest buildAndStartCronetRequest(Job job) {
     UrlRequest cronetRequest =
         requestFactory
             .newRequest(
                 job.glideUrl.toStringUrl(),
-                GLIDE_TO_CHROMIUM_PRIORITY.get(job.priority),
+                GLIDE_TO_CHROMIUM_PRIORITY.get(job.priority()),
                 job.glideUrl.getHeaders(),
                 job)
             .build();
@@ -219,9 +257,19 @@ final class ChromiumRequestSerializer {
     return cronetRequest;
   }
 
+  private boolean isolateJobLifecycle() {
+    return options.discardBuffersOnCancel() || options.concurrencyLimiter() != null;
+  }
+
+  private static void launchPromotedChain(@Nullable PendingJob first) {
+    for (PendingJob cur = first; cur != null; ) {
+      cur = cur.onDequeuedWithSlot();
+    }
+  }
+
   private boolean guardJobIdentity() {
     return options.guardActiveJobEviction()
-        || options.discardBuffersOnCancel()
+        || isolateJobLifecycle()
         || options.catchBufferOutOfMemoryError();
   }
 
@@ -242,11 +290,15 @@ final class ChromiumRequestSerializer {
    *
    * <p>Cronet requests are cancelled when all listeners are removed.
    */
-  private class Job extends Callback {
+  class Job extends UrlRequest.Callback {
     private final List<Listener> listeners = new ArrayList<>(2);
 
     private GlideUrl glideUrl;
+
+    @GuardedBy("ChromiumRequestSerializer.this")
     private Priority priority;
+
+    @Nullable final AtomicBoolean occupiesSlot;
     private long startTime;
 
     // Incremented in clearListeners() each time this Job is returned to JobPool for reuse so
@@ -278,14 +330,54 @@ final class ChromiumRequestSerializer {
     private BufferQueue.DiscardableBuilder discardableBuilder;
 
     private final Supplier<Executor> executorSupplier;
+    @Nullable final PendingJob pendingHandle;
 
     Job(Supplier<Executor> executorSupplier) {
       this.executorSupplier = executorSupplier;
+      if (options.concurrencyLimiter() != null) {
+        this.occupiesSlot = new AtomicBoolean(false);
+        this.pendingHandle =
+            new PendingJob() {
+              @Override
+              PendingJob onDequeuedWithSlot() {
+                occupiesSlot.set(true);
+                return executeStartRequest(Job.this, UNPOOLED_JOB_GENERATION, /* promoted= */ true);
+              }
+            };
+      } else {
+        this.occupiesSlot = null;
+        this.pendingHandle = null;
+      }
+    }
+
+    @Nullable
+    PendingJob releaseSlot() {
+      ConcurrencyLimiter limiter = options.concurrencyLimiter();
+      return limiter != null && occupiesSlot != null && occupiesSlot.compareAndSet(true, false)
+          ? limiter.releaseAndPollNext()
+          : null;
     }
 
     void init(GlideUrl glideUrl) {
       startTime = System.currentTimeMillis();
       this.glideUrl = glideUrl;
+    }
+
+    void setInitialPriority(Priority initialPriority) {
+      synchronized (ChromiumRequestSerializer.this) {
+        priority = initialPriority;
+      }
+    }
+
+    void maybePromotePriority(Priority newPriority, ConcurrencyLimiter limiter) {
+      synchronized (ChromiumRequestSerializer.this) {
+        if (newPriority.compareTo(priority) < 0) {
+          priority = newPriority;
+          if (pendingHandle != null) {
+            limiter.maybePromote(pendingHandle, newPriority);
+          }
+        }
+      }
     }
 
     int addListenerAndGetGeneration(Listener listener) {
@@ -317,7 +409,8 @@ final class ChromiumRequestSerializer {
       }
     }
 
-    void onStartFailed(Throwable cause) {
+    @Nullable
+    PendingJob onStartFailed(Throwable cause) {
       List<Listener> toNotify = null;
       synchronized (ChromiumRequestSerializer.this) {
         if (!isFinished && !isCancelled) {
@@ -329,9 +422,16 @@ final class ChromiumRequestSerializer {
           listeners.clear();
         }
       }
-      Exception failure = cause instanceof Exception ? (Exception) cause : new IOException(cause);
-      for (int i = 0; toNotify != null && i < toNotify.size(); i++) {
-        toNotify.get(i).onRequestFailed(failure);
+      PendingJob next = releaseSlot();
+      try {
+        Exception failure = cause instanceof Exception ? (Exception) cause : new IOException(cause);
+        for (int i = 0; toNotify != null && i < toNotify.size(); i++) {
+          toNotify.get(i).onRequestFailed(failure);
+        }
+        return next;
+      } catch (RuntimeException | Error thrown) {
+        launchPromotedChain(next);
+        throw thrown;
       }
     }
 
@@ -342,7 +442,7 @@ final class ChromiumRequestSerializer {
         // Note: multiple cancellation calls + a subsequent request for a url may mean we fail to
         // remove the listener here because that listener is actually for a previous request. Since
         // that race is harmless, we simply ignore it.
-        if (options.discardBuffersOnCancel() && (isFinished || isCancelled)) {
+        if (isolateJobLifecycle() && (isFinished || isCancelled)) {
           return;
         }
         if (options.catchBufferOutOfMemoryError() && isFinished) {
@@ -363,6 +463,10 @@ final class ChromiumRequestSerializer {
           // Only remove the entry if it still maps to this Job (see onRequestFinished).
           if (!guardJobIdentity() || jobs.get(glideUrl) == this) {
             jobs.remove(glideUrl);
+          }
+          ConcurrencyLimiter limiter = options.concurrencyLimiter();
+          if (limiter != null && pendingHandle != null && limiter.removePending(pendingHandle)) {
+            isFinished = true;
           }
         }
       }
@@ -503,7 +607,15 @@ final class ChromiumRequestSerializer {
               new PriorityRunnable(completionPriority(cancelled)) {
                 @Override
                 public void run() {
-                  runSucceeded(info);
+                  if (options.concurrencyLimiter() == null) {
+                    runSucceeded(info);
+                    return;
+                  }
+                  try {
+                    runSucceeded(info);
+                  } finally {
+                    launchPromotedChain(releaseSlot());
+                  }
                 }
               });
     }
@@ -641,8 +753,14 @@ final class ChromiumRequestSerializer {
       }
     }
 
+    private Priority priority() {
+      synchronized (ChromiumRequestSerializer.this) {
+        return priority;
+      }
+    }
+
     private Priority completionPriority(boolean expedite) {
-      return options.discardBuffersOnCancel() && expedite ? Priority.IMMEDIATE : priority;
+      return options.discardBuffersOnCancel() && expedite ? Priority.IMMEDIATE : priority();
     }
 
     @Nullable
@@ -656,8 +774,21 @@ final class ChromiumRequestSerializer {
 
     private void onRequestFinished(
         UrlResponseInfo info, @Nullable IOException e, boolean wasCancelled, ByteBuffer buffer) {
+      if (options.concurrencyLimiter() == null) {
+        finishRequest(info, e, wasCancelled, buffer);
+        return;
+      }
+      try {
+        finishRequest(info, e, wasCancelled, buffer);
+      } finally {
+        launchPromotedChain(releaseSlot());
+      }
+    }
+
+    private void finishRequest(
+        UrlResponseInfo info, @Nullable IOException e, boolean wasCancelled, ByteBuffer buffer) {
       synchronized (ChromiumRequestSerializer.this) {
-        if (options.discardBuffersOnCancel() || options.catchBufferOutOfMemoryError()) {
+        if (isolateJobLifecycle() || options.catchBufferOutOfMemoryError()) {
           isFinished = true;
           request = null;
           wasCancelled = wasCancelled || isCancelled;
@@ -686,8 +817,9 @@ final class ChromiumRequestSerializer {
       if (dataLogger != null) {
         dataLogger.logNetworkData(info, startTime, responseStartTimeMs, endTimeMs);
       }
-      if (options.discardBuffersOnCancel()) {
+      if (isolateJobLifecycle()) {
         discardBuilder();
+        builder = null;
         return;
       }
       builder = null;
