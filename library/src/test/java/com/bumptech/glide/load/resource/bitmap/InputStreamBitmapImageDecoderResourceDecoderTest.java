@@ -138,4 +138,26 @@ public final class InputStreamBitmapImageDecoderResourceDecoderTest {
         /* respectExifOrientation= */ false,
         rejectExplicitVideoFrames);
   }
+
+  @Test
+  public void handles_withoutArrayPool_rawImage_returnsFalse() throws IOException {
+    InputStreamBitmapImageDecoderResourceDecoder decoder =
+        new InputStreamBitmapImageDecoderResourceDecoder(
+            parsers, /* useHeapBuffer= */ true, /* arrayPool= */ null, /* useArrayPool= */ false);
+    InputStream stream = new ByteArrayInputStream(new byte[] {'I', 'I', '*', 0, 8, 0, 0, 0});
+
+    assertThat(decoder.handles(stream, options)).isFalse();
+  }
+
+  @Test
+  public void handles_withoutArrayPool_otherImage_returnsTrueAndLeavesStreamAtStart()
+      throws IOException {
+    InputStreamBitmapImageDecoderResourceDecoder decoder =
+        new InputStreamBitmapImageDecoderResourceDecoder(
+            parsers, /* useHeapBuffer= */ true, /* arrayPool= */ null, /* useArrayPool= */ false);
+    InputStream stream = new ByteArrayInputStream(new byte[] {'G', 'I', 'F', '8', '9', 'a'});
+
+    assertThat(decoder.handles(stream, options)).isTrue();
+    assertThat(stream.read()).isEqualTo('G');
+  }
 }

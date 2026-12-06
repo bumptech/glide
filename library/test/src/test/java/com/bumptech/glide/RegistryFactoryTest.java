@@ -40,9 +40,11 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.function.ThrowingRunnable;
@@ -122,6 +124,58 @@ public class RegistryFactoryTest {
     Drawable drawable = future.get(5, TimeUnit.SECONDS);
 
     assertThat(drawable).isInstanceOf(GifDrawable.class);
+  }
+
+  @Test
+  @Config(sdk = Build.VERSION_CODES.VANILLA_ICE_CREAM)
+  public void uriImageDecoderEnabled_api35_localRawImageFallsBackToInputStream() throws Exception {
+    GlideBuilder builder = new GlideBuilder();
+    builder.setImageDecoderEnabledForBitmaps(true);
+    builder.setUriImageDecoderEnabled(true);
+    Glide.init(context, builder);
+    // The bytes are a PNG so that the fallback can decode them; only the MIME type marks the item
+    // as RAW, which is all that the Uri decoder looks at.
+    ContentValues values = new ContentValues();
+    values.put(MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng");
+    Uri rawUri =
+        context.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+    try (OutputStream os = context.getContentResolver().openOutputStream(rawUri)) {
+      Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888)
+          .compress(Bitmap.CompressFormat.PNG, /* quality= */ 100, os);
+    }
+    AtomicBoolean inputStreamDecodeAttempted = new AtomicBoolean();
+    Glide.get(context)
+        .getRegistry()
+        .prepend(
+            InputStream.class,
+            Bitmap.class,
+            new ResourceDecoder<InputStream, Bitmap>() {
+              @Override
+              public boolean handles(@NonNull InputStream source, @NonNull Options options) {
+                inputStreamDecodeAttempted.set(true);
+                return false;
+              }
+
+              @Override
+              public Resource<Bitmap> decode(
+                  @NonNull InputStream source, int width, int height, @NonNull Options options) {
+                return null;
+              }
+            });
+
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    Bitmap bitmap;
+    try {
+      bitmap =
+          executor
+              .submit(() -> Glide.with(context).asBitmap().load(rawUri).submit().get())
+              .get(5, TimeUnit.SECONDS);
+    } finally {
+      executor.shutdownNow();
+    }
+
+    assertThat(bitmap).isNotNull();
+    assertThat(inputStreamDecodeAttempted.get()).isTrue();
   }
 
   @Test
