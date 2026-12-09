@@ -9,6 +9,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.util.Pools;
 import com.bumptech.glide.GlideBuilder.OverrideGlideThreadPriority;
+import com.bumptech.glide.GlideBuilder.PeekResourceForDecoding;
 import com.bumptech.glide.GlideContext;
 import com.bumptech.glide.GlideExperiments;
 import com.bumptech.glide.Priority;
@@ -647,7 +648,7 @@ class DecodeJob<R>
   @NonNull
   <Z> Resource<Z> onResourceDecoded(DataSource dataSource, @NonNull Resource<Z> decoded) {
     @SuppressWarnings("unchecked")
-    Class<Z> resourceSubClass = (Class<Z>) decoded.get().getClass();
+    Class<Z> resourceSubClass = (Class<Z>) peekOrGet(decoded).getClass();
     Transformation<Z> appliedTransformation = null;
     Resource<Z> transformed = decoded;
     if (dataSource != DataSource.RESOURCE_DISK_CACHE) {
@@ -657,7 +658,7 @@ class DecodeJob<R>
           Log.v(
               TAG,
               "Bypassing software transformations for resource: "
-                  + decoded.get()
+                  + peekOrGet(decoded)
                   + " with transformation: "
                   + appliedTransformation);
         }
@@ -685,7 +686,7 @@ class DecodeJob<R>
     if (diskCacheStrategy.isResourceCacheable(
         isFromAlternateCacheKey, dataSource, encodeStrategy)) {
       if (encoder == null) {
-        throw new Registry.NoResultEncoderAvailableException(transformed.get().getClass());
+        throw new Registry.NoResultEncoderAvailableException(peekOrGet(transformed).getClass());
       }
       final Key key;
       switch (encodeStrategy) {
@@ -715,11 +716,19 @@ class DecodeJob<R>
     return result;
   }
 
-  private static boolean isHardwareBitmap(Resource<?> resource) {
+  private Object peekOrGet(Resource<?> resource) {
+    if (resource instanceof ExperimentalPeekableResource
+        && experiments.isEnabled(PeekResourceForDecoding.class)) {
+      return ((ExperimentalPeekableResource<?>) resource).peek();
+    }
+    return resource.get();
+  }
+
+  private boolean isHardwareBitmap(Resource<?> resource) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
       return false;
     }
-    Object content = resource.get();
+    Object content = peekOrGet(resource);
     Bitmap bitmap = null;
     if (content instanceof Bitmap) {
       bitmap = (Bitmap) content;
