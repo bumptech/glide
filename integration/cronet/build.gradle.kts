@@ -20,6 +20,7 @@ dependencies {
   annotationProcessor(project(":annotation:compiler"))
 
   api(libs.androidx.annotation)
+  api(libs.errorprone.annotations)
 
   testImplementation(libs.truth)
   testImplementation(libs.junit)

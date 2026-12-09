@@ -204,6 +204,52 @@ public final class UriBitmapImageDecoderResourceDecoderTest {
     assertThat(CountingVideoContentProvider.getTypeCalls).isEqualTo(1);
   }
 
+  @Test
+  public void handles_mediaStoreVideoUri_returnsFalseWithoutQueryingProvider() throws IOException {
+    Robolectric.setupContentProvider(CountingVideoContentProvider.class, MediaStore.AUTHORITY);
+    Uri uri = Uri.parse("content://media/external/video/media/12345");
+
+    assertThat(decoder.handles(uri, options)).isFalse();
+    assertThat(CountingVideoContentProvider.getTypeCalls).isEqualTo(0);
+  }
+
+  @Test
+  public void
+      handles_onlyRejectPositiveVideoFrames_zeroTargetFrame_mediaStoreVideoUri_skipsProvider()
+          throws IOException {
+    UriBitmapImageDecoderResourceDecoder positiveFrameOnlyDecoder =
+        new UriBitmapImageDecoderResourceDecoder(
+            context, /* onlyRejectPositiveVideoFrames= */ true);
+    Robolectric.setupContentProvider(CountingVideoContentProvider.class, MediaStore.AUTHORITY);
+    Uri uri = Uri.parse("content://media/external/video/media/12345");
+    options.set(VideoDecoder.TARGET_FRAME, 0L);
+
+    assertThat(positiveFrameOnlyDecoder.handles(uri, options)).isFalse();
+    assertThat(CountingVideoContentProvider.getTypeCalls).isEqualTo(0);
+  }
+
+  @Test
+  public void decode_elongatedImage_floorsTargetSizeToAtLeastOnePixel() throws IOException {
+    Bitmap bmp = Bitmap.createBitmap(1000, 2, Bitmap.Config.ARGB_8888);
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    bmp.compress(Bitmap.CompressFormat.PNG, 0, out);
+
+    ContentValues values = new ContentValues();
+    values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+    Uri uri =
+        context.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+    try (OutputStream os = context.getContentResolver().openOutputStream(uri)) {
+      out.writeTo(os);
+    }
+
+    options.set(DownsampleStrategy.OPTION, DownsampleStrategy.FIT_CENTER);
+    Resource<Bitmap> resource = decoder.decode(uri, /* width= */ 10, /* height= */ 10, options);
+
+    assertThat(resource).isNotNull();
+    assertThat(resource.get().getWidth()).isEqualTo(10);
+    assertThat(resource.get().getHeight()).isEqualTo(1);
+  }
+
   private static final String FAKE_AUTHORITY = "com.bumptech.glide.test.fake";
 
   public static final class CountingVideoContentProvider extends ContentProvider {
