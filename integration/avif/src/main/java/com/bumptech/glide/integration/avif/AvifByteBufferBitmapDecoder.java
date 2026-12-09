@@ -77,6 +77,9 @@ public final class AvifByteBufferBitmapDecoder implements ResourceDecoder<ByteBu
       bitmapPool.put(bitmap);
       return null;
     }
+    // AvifDecoder only writes the pixels, so without this opaque images keep the hasAlpha() value
+    // of the pooled or newly allocated Bitmap, which is true.
+    bitmap.setHasAlpha(info.alphaPresent);
     return BitmapResource.obtain(bitmap, bitmapPool);
   }
 
