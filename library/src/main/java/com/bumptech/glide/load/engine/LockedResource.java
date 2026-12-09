@@ -14,7 +14,7 @@ import com.bumptech.glide.util.pool.StateVerifier;
  * <p>If the resource was recycled prior to {@link #unlock()}, then {@link #unlock()} will also
  * recycle the resource.
  */
-final class LockedResource<Z> implements Resource<Z>, FactoryPools.Poolable {
+final class LockedResource<Z> implements ExperimentalPeekableResource<Z>, FactoryPools.Poolable {
   private static final Pools.Pool<LockedResource<?>> POOL =
       FactoryPools.threadSafe(
           20,
@@ -74,6 +74,14 @@ final class LockedResource<Z> implements Resource<Z>, FactoryPools.Poolable {
   @Override
   public Z get() {
     return toWrap.get();
+  }
+
+  @NonNull
+  @Override
+  public Z peek() {
+    return toWrap instanceof ExperimentalPeekableResource
+        ? ((ExperimentalPeekableResource<Z>) toWrap).peek()
+        : toWrap.get();
   }
 
   @Override

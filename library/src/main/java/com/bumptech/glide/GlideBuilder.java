@@ -819,6 +819,21 @@ public final class GlideBuilder {
   }
 
   /**
+   * Set to {@code true} to call {@link
+   * com.bumptech.glide.load.engine.ExperimentalPeekableResource#peek()} instead of {@link
+   * com.bumptech.glide.load.engine.Resource#get()} when Glide only needs to inspect a decoded
+   * resource before delivering it, including in optional {@link
+   * com.bumptech.glide.load.resource.bitmap.DrawableTransformation} checks.
+   *
+   * <p>Defaults to {@code false}. This is an experimental API that may be removed in the future.
+   */
+  @CanIgnoreReturnValue
+  public GlideBuilder experimentalSetPeekResourceForDecoding(boolean isEnabled) {
+    glideExperimentsBuilder.update(new PeekResourceForDecoding(), isEnabled);
+    return this;
+  }
+
+  /**
    * @deprecated This method does nothing. It will be hard coded and removed in a future release
    *     without further warning.
    */
@@ -1001,6 +1016,9 @@ public final class GlideBuilder {
 
   /** See {@link #experimentalSetStripSensitiveHeadersOnCrossOriginRedirects(boolean)}. */
   public static final class StripSensitiveHeadersOnCrossOriginRedirects implements Experiment {}
+
+  /** See {@link #experimentalSetPeekResourceForDecoding(boolean)}. */
+  public static final class PeekResourceForDecoding implements Experiment {}
 
   /** See {@link #setLogRequestOrigins(boolean)}. */
   public static final class LogRequestOrigins implements Experiment {}
