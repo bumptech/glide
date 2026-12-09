@@ -38,7 +38,6 @@ dependencies {
     implementation(libs.retrofit.gson)
     implementation(libs.retrofit.rxjava)
 
-    implementation(libs.rx.android)
     implementation(libs.rx.java)
 
     implementation(libs.androidx.appcompat)

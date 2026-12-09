@@ -1,6 +1,8 @@
 package com.bumptech.glide.samples.imgur;
 
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -20,7 +22,7 @@ import javax.inject.Inject;
 import javax.inject.Named;
 import rx.Observable;
 import rx.Observer;
-import rx.android.schedulers.AndroidSchedulers;
+import rx.Scheduler;
 import rx.schedulers.Schedulers;
 
 /** Displays images and GIFs from Imgur in a scrollable list of cards. */
@@ -29,6 +31,9 @@ public final class MainActivity extends AppCompatActivity {
   @Inject
   @Named("hotViralImages")
   Observable<List<Image>> fetchImagesObservable;
+
+  private final Scheduler mainThreadScheduler =
+      Schedulers.from(new Handler(Looper.getMainLooper())::post);
 
   private ImgurImageAdapter adapter;
 
@@ -47,7 +52,7 @@ public final class MainActivity extends AppCompatActivity {
 
     fetchImagesObservable
         .subscribeOn(Schedulers.newThread())
-        .observeOn(AndroidSchedulers.mainThread())
+        .observeOn(mainThreadScheduler)
         .subscribe(
             new Observer<List<Image>>() {
               @Override
@@ -66,7 +71,7 @@ public final class MainActivity extends AppCompatActivity {
   @Override
   protected void onDestroy() {
     super.onDestroy();
-    fetchImagesObservable.unsubscribeOn(AndroidSchedulers.mainThread());
+    fetchImagesObservable.unsubscribeOn(mainThreadScheduler);
   }
 
   private final class ImgurImageAdapter extends RecyclerView.Adapter<ViewHolder> {
