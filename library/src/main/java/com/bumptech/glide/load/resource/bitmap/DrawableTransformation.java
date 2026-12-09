@@ -2,11 +2,16 @@ package com.bumptech.glide.load.resource.bitmap;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.drawable.Animatable;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import androidx.annotation.NonNull;
 import com.bumptech.glide.Glide;
+import com.bumptech.glide.GlideBuilder.PeekResourceForDecoding;
+import com.bumptech.glide.GlideContext;
+import com.bumptech.glide.GlideExperiments;
 import com.bumptech.glide.load.Transformation;
+import com.bumptech.glide.load.engine.ExperimentalPeekableResource;
 import com.bumptech.glide.load.engine.Resource;
 import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool;
 import java.security.MessageDigest;
@@ -46,6 +51,13 @@ public class DrawableTransformation implements Transformation<Drawable> {
   @Override
   public Resource<Drawable> transform(
       @NonNull Context context, @NonNull Resource<Drawable> resource, int outWidth, int outHeight) {
+    if (!isRequired && resource instanceof ExperimentalPeekableResource && isPeekEnabled(context)) {
+      Drawable current = ((ExperimentalPeekableResource<Drawable>) resource).peek().getCurrent();
+      if (current instanceof Animatable && !(current instanceof BitmapDrawable)) {
+        // Animatables cannot be converted to a Bitmap, so skip get() and return as-is.
+        return resource;
+      }
+    }
     BitmapPool bitmapPool = Glide.get(context).getBitmapPool();
     Drawable drawable = resource.get();
     Resource<Bitmap> bitmapResourceToTransform =
@@ -66,6 +78,16 @@ public class DrawableTransformation implements Transformation<Drawable> {
     } else {
       return newDrawableResource(context, transformedBitmapResource);
     }
+  }
+
+  // DecodeJob passes a GlideContext, while Glide.getGlideContext() is package-private.
+  // Direct callers passing a plain Context fall back to false until this flag is removed.
+  private static boolean isPeekEnabled(Context context) {
+    if (!(context instanceof GlideContext)) {
+      return false;
+    }
+    GlideExperiments experiments = ((GlideContext) context).getExperiments();
+    return experiments != null && experiments.isEnabled(PeekResourceForDecoding.class);
   }
 
   // It's clearer to cast the result in a separate line from obtaining it.
