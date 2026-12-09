@@ -11,8 +11,10 @@ import android.os.ParcelFileDescriptor;
 import androidx.exifinterface.media.ExifInterface;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.bumptech.glide.load.ImageHeaderParser;
+import com.bumptech.glide.load.ImageHeaderParser.ImageType;
 import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.engine.Resource;
+import com.bumptech.glide.load.engine.bitmap_recycle.ArrayPool;
 import com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool;
 import com.bumptech.glide.request.target.Target;
 import com.google.common.collect.ImmutableList;
@@ -21,6 +23,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -78,6 +82,31 @@ public final class AssetFileDescriptorBitmapImageDecoderResourceDecoderTest {
             new AssetFileDescriptor(
                 pfd, /* startOffset= */ 0, AssetFileDescriptor.UNKNOWN_LENGTH)) {
       assertThat(decoder.handles(afd, options)).isTrue();
+    }
+  }
+
+  @Test
+  public void handles_withRawImageHeader_returnsFalseWithoutCallingParser() throws IOException {
+    decoder = newDecoderWithUnusedParser();
+    File file = createFile("test.dng", new byte[] {'I', 'I', '*', 0, 8, 0, 0, 0});
+    try (ParcelFileDescriptor pfd =
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+        AssetFileDescriptor afd =
+            new AssetFileDescriptor(pfd, /* startOffset= */ 0, file.length())) {
+      assertThat(decoder.handles(afd, options)).isFalse();
+    }
+  }
+
+  @Test
+  public void handles_withRawImageHeaderAtNonZeroStartOffset_returnsFalseWithoutCallingParser()
+      throws IOException {
+    decoder = newDecoderWithUnusedParser();
+    File file = createFile("test.bin", new byte[] {1, 2, 3, 'I', 'I', '*', 0, 8, 0, 0, 0});
+    try (ParcelFileDescriptor pfd =
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+        AssetFileDescriptor afd =
+            new AssetFileDescriptor(pfd, /* startOffset= */ 3, file.length() - 3)) {
+      assertThat(decoder.handles(afd, options)).isFalse();
     }
   }
 
@@ -210,6 +239,56 @@ public final class AssetFileDescriptorBitmapImageDecoderResourceDecoderTest {
     File file = temporaryFolder.newFile("test.png");
     try (FileOutputStream fos = new FileOutputStream(file)) {
       bmp.compress(Bitmap.CompressFormat.PNG, 0, fos);
+    }
+    return file;
+  }
+
+  /**
+   * Returns a decoder whose header parser fails the test if called, verifying that {@code
+   * handles()} declines a file before consulting the header parsers.
+   */
+  private static AssetFileDescriptorBitmapImageDecoderResourceDecoder newDecoderWithUnusedParser() {
+    return new AssetFileDescriptorBitmapImageDecoderResourceDecoder(
+        ImmutableList.of(new UnusedImageHeaderParser()), new LruArrayPool(1024 * 1024));
+  }
+
+  /** An {@link ImageHeaderParser} that fails the test if any method is invoked. */
+  private static final class UnusedImageHeaderParser implements ImageHeaderParser {
+    @Override
+    public ImageType getType(InputStream is) {
+      throw new AssertionError("ImageHeaderParser should not be called");
+    }
+
+    @Override
+    public ImageType getType(ByteBuffer byteBuffer) {
+      throw new AssertionError("ImageHeaderParser should not be called");
+    }
+
+    @Override
+    public int getOrientation(InputStream is, ArrayPool byteArrayPool) {
+      throw new AssertionError("ImageHeaderParser should not be called");
+    }
+
+    @Override
+    public int getOrientation(ByteBuffer byteBuffer, ArrayPool byteArrayPool) {
+      throw new AssertionError("ImageHeaderParser should not be called");
+    }
+
+    @Override
+    public boolean hasJpegMpf(InputStream is, ArrayPool byteArrayPool) {
+      throw new AssertionError("ImageHeaderParser should not be called");
+    }
+
+    @Override
+    public boolean hasJpegMpf(ByteBuffer byteBuffer, ArrayPool byteArrayPool) {
+      throw new AssertionError("ImageHeaderParser should not be called");
+    }
+  }
+
+  private File createFile(String name, byte[] contents) throws IOException {
+    File file = temporaryFolder.newFile(name);
+    try (FileOutputStream fos = new FileOutputStream(file)) {
+      fos.write(contents);
     }
     return file;
   }

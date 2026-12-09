@@ -56,7 +56,11 @@ public final class AssetFileDescriptorBitmapImageDecoderResourceDecoder
         || !ImageDecoderSupport.isSafeToTryDecoding(pfd)) {
       return false;
     }
-    ImageType type = ImageHeaderParserUtils.getType(parsers, mapHeader(source));
+    ByteBuffer header = mapHeader(source);
+    if (ImageDecoderSupport.hasRawImageHeader(header)) {
+      return false;
+    }
+    ImageType type = ImageHeaderParserUtils.getType(parsers, header);
     return ImageDecoderSupport.isSupportedImageType(type);
   }
 

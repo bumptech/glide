@@ -20,6 +20,7 @@ import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.ResourceDecoder;
 import com.bumptech.glide.load.engine.DiskCacheStrategy;
 import com.bumptech.glide.load.engine.Resource;
+import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool;
 import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPoolAdapter;
 import com.bumptech.glide.load.model.ModelLoader;
 import com.bumptech.glide.load.model.ModelLoader.LoadData;
@@ -38,11 +39,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.function.ThrowingRunnable;
@@ -122,6 +126,35 @@ public class RegistryFactoryTest {
     Drawable drawable = future.get(5, TimeUnit.SECONDS);
 
     assertThat(drawable).isInstanceOf(GifDrawable.class);
+  }
+
+  @Test
+  @Config(sdk = Build.VERSION_CODES.VANILLA_ICE_CREAM)
+  public void uriImageDecoderEnabled_api35_localRawImageIsDecodedWithBitmapFactory()
+      throws Exception {
+    InBitmapRecordingBitmapPool bitmapPool = new InBitmapRecordingBitmapPool();
+    initGlideWithUriImageDecoder(bitmapPool);
+    // Robolectric cannot decode a RAW file, so a BMP stands in for it: like a RAW file, Glide does
+    // not recognise its header and BitmapFactory can decode it. The MIME type marks it as RAW.
+    Uri rawUri = insertIntoMediaStore("image/x-adobe-dng", createTenByTenBmp());
+
+    Bitmap bitmap = loadBitmapOnBackgroundThread(rawUri);
+
+    assertThat(bitmap).isNotNull();
+    assertThat(bitmapPool.wasInBitmapRequested()).isTrue();
+  }
+
+  @Test
+  @Config(sdk = Build.VERSION_CODES.VANILLA_ICE_CREAM)
+  public void uriImageDecoderEnabled_api35_localBmpIsDecodedWithImageDecoder() throws Exception {
+    InBitmapRecordingBitmapPool bitmapPool = new InBitmapRecordingBitmapPool();
+    initGlideWithUriImageDecoder(bitmapPool);
+    Uri bmpUri = insertIntoMediaStore("image/bmp", createTenByTenBmp());
+
+    Bitmap bitmap = loadBitmapOnBackgroundThread(bmpUri);
+
+    assertThat(bitmap).isNotNull();
+    assertThat(bitmapPool.wasInBitmapRequested()).isFalse();
   }
 
   @Test
@@ -449,6 +482,70 @@ public class RegistryFactoryTest {
     assertThat(decoded.getHeight()).isEqualTo(1);
   }
 
+  /**
+   * Initialises Glide with {@link android.graphics.ImageDecoder} enabled for bitmaps and for {@link
+   * Uri}s, and with {@link InputStream}s left to {@link android.graphics.BitmapFactory}.
+   */
+  private void initGlideWithUriImageDecoder(BitmapPool bitmapPool) {
+    GlideBuilder builder = new GlideBuilder();
+    builder.setImageDecoderEnabledForBitmaps(true);
+    builder.setUriImageDecoderEnabled(true);
+    builder.setUseBitmapFactoryForInputStreamsWithImageDecoder(true);
+    builder.setBitmapPool(bitmapPool);
+    Glide.init(context, builder);
+  }
+
+  /** Inserts {@code imageBytes} into MediaStore under {@code mimeType} and returns its Uri. */
+  private Uri insertIntoMediaStore(String mimeType, byte[] imageBytes) throws IOException {
+    ContentValues values = new ContentValues();
+    values.put(MediaStore.Images.Media.MIME_TYPE, mimeType);
+    Uri uri =
+        context.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+    try (OutputStream os = context.getContentResolver().openOutputStream(uri)) {
+      os.write(imageBytes);
+    }
+    return uri;
+  }
+
+  /**
+   * Returns an uncompressed 24-bit 10x10 BMP file with all pixels black.
+   *
+   * <p>Layout, little-endian: a 14-byte file header ("BM", file size, 4 reserved bytes, offset of
+   * the pixel data), a 40-byte BITMAPINFOHEADER (header size, width, height, 1 plane, 24 bits per
+   * pixel, then 24 zero bytes for no compression and default values), and the pixel rows, each
+   * padded to a multiple of 4 bytes.
+   */
+  private static byte[] createTenByTenBmp() {
+    int size = 10;
+    int headersLength = 14 + 40;
+    int rowLength = (size * 3 + 3) / 4 * 4;
+    int fileLength = headersLength + rowLength * size;
+    return ByteBuffer.allocate(fileLength)
+        .order(ByteOrder.LITTLE_ENDIAN)
+        .put((byte) 'B')
+        .put((byte) 'M')
+        .putInt(fileLength)
+        .putInt(0)
+        .putInt(headersLength)
+        .putInt(40)
+        .putInt(size)
+        .putInt(size)
+        .putShort((short) 1)
+        .putShort((short) 24)
+        .array();
+  }
+
+  private Bitmap loadBitmapOnBackgroundThread(Uri uri) throws Exception {
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      return executor
+          .submit(() -> Glide.with(context).asBitmap().load(uri).submit().get())
+          .get(5, TimeUnit.SECONDS);
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
   private void initGlide(
       boolean isImageDecoderEnabledForBitmaps, boolean prioritizeFileDescriptorOverInputStream) {
     Glide.init(
@@ -535,6 +632,28 @@ public class RegistryFactoryTest {
                   .submit(Target.SIZE_ORIGINAL, Target.SIZE_ORIGINAL)
                   .get())
           .get(5, TimeUnit.SECONDS);
+    }
+  }
+
+  /**
+   * A {@link BitmapPool} that records whether a decoder asked it for a bitmap to decode into.
+   *
+   * <p>Only {@code Downsampler} does so, to set {@link android.graphics.BitmapFactory.Options
+   * #inBitmap}; {@link android.graphics.ImageDecoder} cannot decode into an existing bitmap. A
+   * request therefore shows that the image was decoded with {@link android.graphics.BitmapFactory}.
+   */
+  private static final class InBitmapRecordingBitmapPool extends BitmapPoolAdapter {
+    private final AtomicBoolean inBitmapRequested = new AtomicBoolean();
+
+    @NonNull
+    @Override
+    public Bitmap getDirty(int width, int height, Bitmap.Config config) {
+      inBitmapRequested.set(true);
+      return super.getDirty(width, height, config);
+    }
+
+    boolean wasInBitmapRequested() {
+      return inBitmapRequested.get();
     }
   }
 

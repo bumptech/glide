@@ -73,6 +73,19 @@ public final class ParcelFileDescriptorBitmapImageDecoderResourceDecoderTest {
   }
 
   @Test
+  public void handles_withRawImageHeader_returnsFalse() throws IOException {
+    File file = temporaryFolder.newFile("test.dng");
+    try (FileOutputStream fos = new FileOutputStream(file)) {
+      // The start of a little-endian TIFF file, which DNG and most other RAW formats are built on.
+      fos.write(new byte[] {'I', 'I', '*', 0, 8, 0, 0, 0});
+    }
+    try (ParcelFileDescriptor pfd =
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)) {
+      assertThat(decoder.handles(pfd, options)).isFalse();
+    }
+  }
+
+  @Test
   public void handles_withPngFileDescriptor_returnsTrue() throws IOException {
     File file = createPngFile();
     try (ParcelFileDescriptor pfd =

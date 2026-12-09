@@ -44,14 +44,17 @@ public final class ParcelFileDescriptorBitmapImageDecoderResourceDecoder
   @Override
   public boolean handles(@NonNull ParcelFileDescriptor source, @NonNull Options options)
       throws IOException {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
-        || ImageDecoderSupport.hasExplicitVideoFrame(options)
+    if (ImageDecoderSupport.hasExplicitVideoFrame(options)
         || !ImageDecoderSupport.isSafeToTryDecoding(source)) {
       return false;
     }
     ImageType type =
         ImageHeaderParserUtils.getType(
             parsers, new ParcelFileDescriptorRewinder(source), arrayPool);
+    // This also declines camera RAW files, which ImageDecoder decodes without their orientation
+    // (see ImageDecoderSupport#hasRawImageHeader): the header parsers do not recognize them, so
+    // their type is UNKNOWN. Checking the RAW signature as well would cost another read of the
+    // file.
     return ImageDecoderSupport.isSupportedImageType(type);
   }
 

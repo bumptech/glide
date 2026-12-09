@@ -18,6 +18,7 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.engine.Resource;
+import com.bumptech.glide.load.resource.gif.GifOptions;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -82,6 +83,46 @@ public final class UriBitmapImageDecoderResourceDecoderTest {
     Uri uri =
         context.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
     assertThat(decoder.handles(uri, options)).isFalse();
+  }
+
+  @Test
+  public void handles_returnsFalseForDngUri() throws IOException {
+    assertThat(decoder.handles(insertMediaStoreImage("image/x-adobe-dng"), options)).isFalse();
+  }
+
+  @Test
+  public void handles_returnsFalseForOtherRawUri() throws IOException {
+    assertThat(decoder.handles(insertMediaStoreImage("image/x-sony-arw"), options)).isFalse();
+  }
+
+  @Test
+  public void handles_returnsTrueForUpperCaseJpegMimeType() throws IOException {
+    assertThat(decoder.handles(insertMediaStoreImage("image/JPEG"), options)).isTrue();
+  }
+
+  @Test
+  public void handles_returnsFalseForUpperCaseRawMimeType() throws IOException {
+    assertThat(decoder.handles(insertMediaStoreImage("image/X-Adobe-DNG"), options)).isFalse();
+  }
+
+  @Test
+  public void handles_animationDisabled_returnsFalseForDngUri() throws IOException {
+    options.set(GifOptions.DISABLE_ANIMATION, true);
+
+    assertThat(decoder.handles(insertMediaStoreImage("image/x-adobe-dng"), options)).isFalse();
+  }
+
+  @Test
+  public void handles_onlyRejectPositiveVideoFrames_zeroTargetFrame_returnsFalseForDngUri()
+      throws IOException {
+    UriBitmapImageDecoderResourceDecoder positiveFrameOnlyDecoder =
+        new UriBitmapImageDecoderResourceDecoder(
+            context, /* onlyRejectPositiveVideoFrames= */ true);
+    options.set(VideoDecoder.TARGET_FRAME, 0L);
+
+    assertThat(
+            positiveFrameOnlyDecoder.handles(insertMediaStoreImage("image/x-adobe-dng"), options))
+        .isFalse();
   }
 
   @Test
@@ -248,6 +289,14 @@ public final class UriBitmapImageDecoderResourceDecoderTest {
     assertThat(resource).isNotNull();
     assertThat(resource.get().getWidth()).isEqualTo(10);
     assertThat(resource.get().getHeight()).isEqualTo(1);
+  }
+
+  private Uri insertMediaStoreImage(String mimeType) {
+    ContentValues values = new ContentValues();
+    values.put(MediaStore.Images.Media.MIME_TYPE, mimeType);
+    return context
+        .getContentResolver()
+        .insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
   }
 
   private static final String FAKE_AUTHORITY = "com.bumptech.glide.test.fake";

@@ -92,6 +92,12 @@ public final class InputStreamBitmapImageDecoderResourceDecoder
     if (rejectExplicitVideoFrames && ImageDecoderSupport.hasExplicitVideoFrame(options)) {
       return false;
     }
+    // Decline only when confirmed RAW; null means the stream does not support mark and could not
+    // be inspected.
+    Boolean hasRawImageHeader = ImageDecoderSupport.hasRawImageHeader(source);
+    if (hasRawImageHeader != null && hasRawImageHeader) {
+      return false;
+    }
     if (!useArrayPool) {
       return true;
     }
