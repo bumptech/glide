@@ -18,6 +18,7 @@ class CompilationResult(
 ) {
   val exitCode = result.exitCode
   val messages = result.messages
+  val outputDirectory = result.outputDirectory
 
   fun generatedAppGlideModuleContents() = readFile(findAppGlideModule())
 
@@ -102,25 +103,31 @@ class JavaSourceFile(
 interface PerSourceTypeTest {
   val sourceType: SourceType
 
+  @OptIn(ExperimentalCompilerApi::class)
   fun compileCurrentSourceType(
     vararg sourceFiles: TypedSourceFile,
+    configure: KotlinCompilation.() -> Unit = {},
     test: (input: CompilationResult) -> Unit = {},
   ): CompilationResult {
     val result =
-      compile(sourceFiles.filter { it.sourceType() == sourceType }.map { it.sourceFile() }.toList())
+      compile(sourceFiles.filter { it.sourceType() == sourceType }.map { it.sourceFile() }, configure)
     test(result)
     return result
   }
 }
 
 @OptIn(ExperimentalCompilerApi::class)
-internal fun compile(sourceFiles: List<SourceFile>): CompilationResult {
+internal fun compile(
+  sourceFiles: List<SourceFile>,
+  configure: KotlinCompilation.() -> Unit = {},
+): CompilationResult {
   require(sourceFiles.isNotEmpty())
   val compilation =
     KotlinCompilation().apply {
       sources = sourceFiles
       symbolProcessorProviders = listOf(GlideSymbolProcessorProvider())
       inheritClassPath = true
+      configure()
     }
   val result = compilation.compile()
   return CompilationResult(compilation, result)
