@@ -1,6 +1,9 @@
 package com.bumptech.glide.integration.cronet;
 
+import androidx.annotation.GuardedBy;
+import androidx.annotation.IntRange;
 import androidx.annotation.Nullable;
+import com.bumptech.glide.Priority;
 import com.bumptech.glide.load.data.DataFetcher;
 import com.bumptech.glide.load.engine.executor.GlideExecutor;
 import com.bumptech.glide.load.model.GlideUrl;
@@ -12,6 +15,7 @@ import com.google.common.base.Preconditions;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.util.PriorityQueue;
 
 /**
  * A {@link com.bumptech.glide.load.model.ModelLoader} for loading urls using cronet.
@@ -22,6 +26,127 @@ import java.nio.ByteBuffer;
  * @param <T> The type of data this loader will load.
  */
 public final class ChromiumUrlLoader<T> implements ModelLoader<GlideUrl, T> {
+
+  /**
+   * Priority-ordered limiter bounding simultaneous in-flight Cronet requests across loaders.
+   *
+   * <p>Create an instance via {@link #create(int)} and pass it to {@link
+   * Options.Builder#setConcurrencyLimiter(ConcurrencyLimiter)} so multiple loaders (for example
+   * {@link ByteBufferFactory} and {@link StreamFactory}) share one concurrency budget. Its internal
+   * slot-scheduling methods are package-private so {@link ChromiumRequestSerializer} exclusively
+   * manages acquire, promotion, cancellation, and release transitions.
+   */
+  public static final class ConcurrencyLimiter {
+    private final int maxConcurrentRequests;
+
+    // A single monitor guards pendingJobs, inFlightRequests, nextSequenceNumber, and PendingJob
+    // queue state together so compound transitions stay atomic: (1) tryAcquireOrEnqueue vs
+    // releaseAndPollNext cannot strand a pending job with inFlightRequests == 0, and
+    // (2) maybePromote's remove/re-priority/offer cannot race with removePending or poll.
+    @GuardedBy("this")
+    private final PriorityQueue<PendingJob> pendingJobs = new PriorityQueue<>();
+
+    @GuardedBy("this")
+    private int inFlightRequests;
+
+    @GuardedBy("this")
+    private long nextSequenceNumber;
+
+    private ConcurrencyLimiter(int max) {
+      Preconditions.checkArgument(max > 0, "maxConcurrentRequests must be > 0");
+      this.maxConcurrentRequests = max;
+    }
+
+    /**
+     * Creates a limiter allowing at most {@code maxConcurrentRequests} simultaneous requests.
+     *
+     * @param maxConcurrentRequests Positive maximum number of simultaneous in-flight requests.
+     * @throws IllegalArgumentException if {@code maxConcurrentRequests} is less than 1.
+     */
+    public static ConcurrencyLimiter create(@IntRange(from = 1) int maxConcurrentRequests) {
+      return new ConcurrencyLimiter(maxConcurrentRequests);
+    }
+
+    /**
+     * Attempts to acquire an in-flight slot immediately for {@code job}, or enqueues {@code job} in
+     * {@code initialPriority} order (FIFO within a priority) if all slots are occupied.
+     *
+     * @return {@code true} if a slot was acquired immediately, or {@code false} if {@code job} was
+     *     enqueued to wait for a future {@link #releaseAndPollNext()} handoff.
+     */
+    synchronized boolean tryAcquireOrEnqueue(PendingJob job, Priority initialPriority) {
+      job.priority = initialPriority;
+      job.sequenceNumber = nextSequenceNumber++;
+      if (inFlightRequests < maxConcurrentRequests) {
+        inFlightRequests++;
+        return true;
+      }
+      job.enqueued = true;
+      pendingJobs.offer(job);
+      return false;
+    }
+
+    /**
+     * Promotes {@code job} in the pending queue if it is still queued and {@code newPriority} is
+     * higher (lower ordinal) than its current queued priority.
+     */
+    synchronized void maybePromote(PendingJob job, Priority newPriority) {
+      if (job.enqueued && newPriority.compareTo(job.priority) < 0) {
+        pendingJobs.remove(job);
+        job.priority = newPriority;
+        pendingJobs.offer(job);
+      }
+    }
+
+    /**
+     * Removes {@code job} from the pending queue if it has not yet been dequeued for execution.
+     *
+     * @return {@code true} if {@code job} was still queued and removed without occupying a slot.
+     */
+    synchronized boolean removePending(PendingJob job) {
+      boolean wasEnqueued = job.enqueued;
+      job.enqueued = false;
+      return wasEnqueued && pendingJobs.remove(job);
+    }
+
+    /**
+     * Releases one occupied in-flight slot: if a pending job is waiting, hands the slot directly to
+     * the highest-priority pending job and returns it; otherwise decrements the in-flight count and
+     * returns {@code null}.
+     */
+    @Nullable
+    synchronized PendingJob releaseAndPollNext() {
+      PendingJob next = pendingJobs.poll();
+      if (next != null) {
+        next.enqueued = false;
+        return next;
+      }
+      inFlightRequests--;
+      return null;
+    }
+
+    /** Internal queue entry representing a serializer job waiting for a concurrency slot. */
+    abstract static class PendingJob implements Comparable<PendingJob> {
+      Priority priority = Priority.NORMAL;
+      long sequenceNumber;
+      boolean enqueued;
+
+      @Override
+      public final int compareTo(PendingJob other) {
+        int diff = this.priority.compareTo(other.priority);
+        return diff != 0 ? diff : Long.compare(this.sequenceNumber, other.sequenceNumber);
+      }
+
+      /**
+       * Invoked outside the limiter monitor after this job receives a released slot.
+       *
+       * @return the next pending job to promote if this job immediately releases the slot again
+       *     (for example because it was cancelled before starting), or {@code null} otherwise.
+       */
+      @Nullable
+      abstract PendingJob onDequeuedWithSlot();
+    }
+  }
 
   /**
    * Opt-in behavioral configuration for {@link ChromiumUrlLoader} factories.
@@ -35,11 +160,13 @@ public final class ChromiumUrlLoader<T> implements ModelLoader<GlideUrl, T> {
     private final boolean guardActiveJobEviction;
     private final boolean discardBuffersOnCancel;
     private final boolean catchBufferOutOfMemoryError;
+    @Nullable private final ConcurrencyLimiter concurrencyLimiter;
 
     private Options(Builder builder) {
       this.guardActiveJobEviction = builder.guardActiveJobEviction;
       this.discardBuffersOnCancel = builder.discardBuffersOnCancel;
       this.catchBufferOutOfMemoryError = builder.catchBufferOutOfMemoryError;
+      this.concurrencyLimiter = builder.concurrencyLimiter;
     }
 
     /** Creates a new {@link Builder} with all opt-in options disabled by default. */
@@ -59,11 +186,17 @@ public final class ChromiumUrlLoader<T> implements ModelLoader<GlideUrl, T> {
       return catchBufferOutOfMemoryError;
     }
 
+    @Nullable
+    ConcurrencyLimiter concurrencyLimiter() {
+      return concurrencyLimiter;
+    }
+
     /** Builder for {@link Options}. */
     public static final class Builder {
       private boolean guardActiveJobEviction;
       private boolean discardBuffersOnCancel;
       private boolean catchBufferOutOfMemoryError;
+      @Nullable private ConcurrencyLimiter concurrencyLimiter;
 
       private Builder() {}
 
@@ -99,6 +232,35 @@ public final class ChromiumUrlLoader<T> implements ModelLoader<GlideUrl, T> {
       @CanIgnoreReturnValue
       public Builder setCatchBufferOutOfMemoryError(boolean enabled) {
         this.catchBufferOutOfMemoryError = enabled;
+        return this;
+      }
+
+      /**
+       * Sets a positive cap on simultaneous in-flight Cronet requests by creating a {@link
+       * ConcurrencyLimiter} shared by loaders built from this {@link Options} instance (use {@link
+       * #setConcurrencyLimiter} to share across {@link Options} instances). Excess requests queue
+       * in Glide {@link Priority} order (FIFO within a priority), promote when a higher-priority
+       * request arrives for the same URL, are removed immediately on cancel, use unpooled job
+       * lifecycles, and implicitly guard active job eviction.
+       *
+       * @param maxConcurrentRequests Positive maximum number of simultaneous in-flight requests.
+       * @throws IllegalArgumentException if {@code maxConcurrentRequests} is less than 1.
+       */
+      @CanIgnoreReturnValue
+      public Builder setMaxConcurrentRequests(@IntRange(from = 1) int maxConcurrentRequests) {
+        this.concurrencyLimiter = ConcurrencyLimiter.create(maxConcurrentRequests);
+        return this;
+      }
+
+      /**
+       * Sets a shared {@link ConcurrencyLimiter} (or {@code null} for unbounded concurrency). When
+       * non-null, excess requests queue in Glide {@link Priority} order (FIFO within a priority),
+       * promote on higher-priority callers for the same URL, are removed immediately on cancel, use
+       * unpooled job lifecycles, and implicitly guard active job eviction.
+       */
+      @CanIgnoreReturnValue
+      public Builder setConcurrencyLimiter(@Nullable ConcurrencyLimiter concurrencyLimiter) {
+        this.concurrencyLimiter = concurrencyLimiter;
         return this;
       }
 

@@ -12,6 +12,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -25,6 +26,7 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import com.bumptech.glide.Priority;
+import com.bumptech.glide.integration.cronet.ChromiumUrlLoader.ConcurrencyLimiter;
 import com.bumptech.glide.integration.cronet.ChromiumUrlLoader.Options;
 import com.bumptech.glide.load.HttpException;
 import com.bumptech.glide.load.data.DataFetcher;
@@ -50,6 +52,7 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -1205,6 +1208,9 @@ public class ChromiumUrlFetcherTest {
 
     assertThat(uncaughtLatch.await(2, TimeUnit.SECONDS)).isTrue();
     assertThat(uncaughtError.get()).isSameInstanceAs(simulatedOom);
+    ChromiumRequestSerializer.Job offJob = (ChromiumRequestSerializer.Job) requestCallback;
+    assertThat(offJob.pendingHandle).isNull();
+    assertThat(offJob.occupiesSlot).isNull();
     secondFetcher.loadData(Priority.HIGH, secondCallback);
     verify(request, times(1)).start();
     firstFetcher.cancel();
@@ -1543,6 +1549,352 @@ public class ChromiumUrlFetcherTest {
     assertThat(errorCaptor.getValue()).hasCauseThat().isSameInstanceAs(expectedCause);
     if (expectedMessage != null) {
       assertThat(errorCaptor.getValue()).hasMessageThat().isEqualTo(expectedMessage);
+    }
+  }
+
+  @Test
+  @SuppressWarnings("Range") // Intentionally passing 0 to verify runtime validation.
+  public void optionsBuilder_setMaxConcurrentRequestsAndLimiter_validatesAndConfiguresLimiter() {
+    Options.Builder optionsBuilder = Options.builder();
+    assertThrows(IllegalArgumentException.class, () -> ConcurrencyLimiter.create(0));
+    assertThrows(IllegalArgumentException.class, () -> optionsBuilder.setMaxConcurrentRequests(0));
+
+    ConcurrencyLimiter sharedLimiter = ConcurrencyLimiter.create(1);
+    assertThat(optionsBuilder.setMaxConcurrentRequests(2).build().concurrencyLimiter()).isNotNull();
+    assertThat(optionsBuilder.setConcurrencyLimiter(sharedLimiter).build().concurrencyLimiter())
+        .isSameInstanceAs(sharedLimiter);
+    assertThat(optionsBuilder.setConcurrencyLimiter(null).build().concurrencyLimiter()).isNull();
+  }
+
+  @Test
+  public void concurrencyLimiter_ordersPendingJobsByPriorityFifoPromotionAndRemoval() {
+    ConcurrencyLimiter limiter = ConcurrencyLimiter.create(1);
+    TestPendingJob activeJob = new TestPendingJob();
+    assertThat(limiter.tryAcquireOrEnqueue(activeJob, Priority.NORMAL)).isTrue();
+    assertThat(limiter.removePending(activeJob)).isFalse();
+
+    TestPendingJob promotedLowJob = enqueuePendingJob(limiter, Priority.LOW);
+    TestPendingJob firstNormalJob = enqueuePendingJob(limiter, Priority.NORMAL);
+    TestPendingJob secondNormalJob = enqueuePendingJob(limiter, Priority.NORMAL);
+    TestPendingJob queuedHighJob = enqueuePendingJob(limiter, Priority.HIGH);
+    TestPendingJob removedImmediateJob = enqueuePendingJob(limiter, Priority.IMMEDIATE);
+
+    assertThat(limiter.removePending(removedImmediateJob)).isTrue();
+    assertThat(limiter.removePending(removedImmediateJob)).isFalse();
+    limiter.maybePromote(promotedLowJob, Priority.IMMEDIATE);
+
+    assertThat(limiter.releaseAndPollNext()).isSameInstanceAs(promotedLowJob);
+    assertThat(limiter.releaseAndPollNext()).isSameInstanceAs(queuedHighJob);
+    assertThat(limiter.releaseAndPollNext()).isSameInstanceAs(firstNormalJob);
+    assertThat(limiter.releaseAndPollNext()).isSameInstanceAs(secondNormalJob);
+    assertThat(limiter.releaseAndPollNext()).isNull();
+  }
+
+  @Test
+  public void maxConcurrentRequests_promotesQueuedUrlAndSkipsCancelledRequests() throws Exception {
+    Options limitedOptions = Options.builder().setMaxConcurrentRequests(1).build();
+    GlideExecutor executor = createManagedSingleThreadExecutor();
+    serializer =
+        new ChromiumRequestSerializer(
+            cronetRequestFactory, /* dataLogger= */ null, executor, limitedOptions);
+    UrlResponseInfo responseInfo = getInfo(4, HttpURLConnection.HTTP_OK);
+    UrlRequest activeRequest = mock(UrlRequest.class);
+    UrlRequest promotedRequest = mock(UrlRequest.class);
+    UrlRequest lowPriorityRequest = mock(UrlRequest.class);
+    when(builder.build()).thenReturn(activeRequest, promotedRequest, lowPriorityRequest);
+
+    loadWithSerializer("http://active.example", Priority.NORMAL);
+    Callback activeCallback = urlRequestListenerCaptor.getValue();
+    loadWithSerializer("http://cancelled-while-queued.example", Priority.IMMEDIATE).cancel();
+    loadWithSerializer("http://low.example", Priority.LOW);
+    DataFetcher<ByteBuffer> promotedLowFetcher =
+        loadWithSerializer("http://promoted.example", Priority.LOW);
+    DataFetcher<ByteBuffer> promotedHighFetcher =
+        loadWithSerializer("http://promoted.example", Priority.HIGH);
+
+    succeed(responseInfo, activeCallback, ByteBuffer.allocateDirect(4));
+    verify(cronetRequestFactory, timeout(1000))
+        .newRequest(
+            eq("http://promoted.example"),
+            eq(UrlRequest.Builder.REQUEST_PRIORITY_MEDIUM),
+            any(),
+            any());
+    verify(promotedRequest, timeout(1000)).start();
+    verify(lowPriorityRequest, never()).start();
+
+    Callback promotedCallback = urlRequestListenerCaptor.getValue();
+    promotedLowFetcher.cancel();
+    promotedHighFetcher.cancel();
+    verify(promotedRequest).cancel();
+    promotedCallback.onCanceled(promotedRequest, responseInfo);
+    verify(lowPriorityRequest, timeout(1000)).start();
+  }
+
+  @Test
+  public void maxConcurrentRequests_whenStartThrowsOomWithCatchEnabled_releasesSlotForNextRequest()
+      throws Exception {
+    OutOfMemoryError simulatedOom = new OutOfMemoryError("start OOM");
+    Options guardedLimitedOptions =
+        Options.builder().setMaxConcurrentRequests(1).setCatchBufferOutOfMemoryError(true).build();
+    serializer =
+        new ChromiumRequestSerializer(
+            cronetRequestFactory,
+            /* dataLogger= */ null,
+            /* executor= */ null,
+            guardedLimitedOptions);
+    UrlResponseInfo responseInfo = getInfo(4, HttpURLConnection.HTTP_OK);
+    UrlRequest activeRequest = mock(UrlRequest.class);
+    UrlRequest recoveredRequest = mock(UrlRequest.class);
+    when(builder.build())
+        .thenThrow(simulatedOom)
+        .thenReturn(activeRequest)
+        .thenThrow(simulatedOom)
+        .thenReturn(recoveredRequest);
+
+    doAnswer(invocation -> {
+          loadWithSerializer("http://reentrant-after-sync-fail.example", Priority.NORMAL);
+          return null;
+        })
+        .when(callback)
+        .onLoadFailed(any());
+    loadWithSerializer("http://sync-start-oom.example", Priority.NORMAL);
+    verify(activeRequest).start();
+    Callback activeCallback = urlRequestListenerCaptor.getValue();
+
+    doThrow(new IllegalStateException("listener threw")).when(callback).onLoadFailed(any());
+    loadWithSerializer("http://promoted-oom-throwing-listener.example", Priority.IMMEDIATE);
+    loadWithSerializer("http://recovers-after-promoted-oom.example", Priority.LOW);
+
+    succeed(responseInfo, activeCallback, ByteBuffer.allocateDirect(4));
+    verify(recoveredRequest, timeout(1000)).start();
+  }
+
+  @Test
+  public void maxConcurrentRequests_whenCoalesceThrowsUncaughtOom_releasesSlotForNextRequest()
+      throws Exception {
+    OutOfMemoryError simulatedOom = new OutOfMemoryError("coalesce OOM");
+    AtomicInteger allocationCount = new AtomicInteger();
+    CountDownLatch uncaughtLatch = new CountDownLatch(1);
+    GlideExecutor executor = createManagedExecutorWithStrategy(err -> uncaughtLatch.countDown());
+    Options limiterOnlyOptions = Options.builder().setMaxConcurrentRequests(1).build();
+    serializer =
+        createSerializerWithAllocator(
+            limiterOnlyOptions,
+            /* dataLogger= */ null,
+            executor,
+            capacity -> {
+              if (allocationCount.incrementAndGet() == 2) {
+                throw simulatedOom;
+              }
+              return ByteBuffer.allocateDirect(capacity);
+            });
+    UrlRequest firstRequest = mock(UrlRequest.class);
+    UrlRequest secondRequest = mock(UrlRequest.class);
+    when(builder.build()).thenReturn(firstRequest, secondRequest);
+
+    loadWithSerializer("http://coalesce-oom.example", Priority.NORMAL);
+    Callback firstCallbackForUrl = urlRequestListenerCaptor.getValue();
+    loadWithSerializer("http://after-coalesce-oom.example", Priority.NORMAL);
+    verify(firstRequest).start();
+    verify(secondRequest, never()).start();
+
+    UrlResponseInfo responseInfo = getInfo(4, HttpURLConnection.HTTP_OK);
+    firstCallbackForUrl.onResponseStarted(firstRequest, responseInfo);
+    firstCallbackForUrl.onSucceeded(firstRequest, responseInfo);
+
+    assertThat(uncaughtLatch.await(2, TimeUnit.SECONDS)).isTrue();
+    verify(secondRequest, timeout(1000)).start();
+  }
+
+  @Test
+  @SuppressWarnings("unchecked") // Raw DataCallback mock.
+  public void sharedConcurrencyLimiter_acrossByteBufferAndStreamFactories_boundsCombinedRequests()
+      throws Exception {
+    Options options = Options.builder().setConcurrencyLimiter(ConcurrencyLimiter.create(1)).build();
+    GlideExecutor executor = createManagedSingleThreadExecutor();
+    MultiModelLoaderFactory multiFactory = mock(MultiModelLoaderFactory.class);
+    ModelLoader<GlideUrl, ByteBuffer> byteBufferLoader =
+        new ChromiumUrlLoader.ByteBufferFactory(
+                cronetRequestFactory, /* dataLogger= */ null, executor, options)
+            .build(multiFactory);
+    ModelLoader<GlideUrl, InputStream> streamLoader =
+        new ChromiumUrlLoader.StreamFactory(
+                cronetRequestFactory, /* dataLogger= */ null, executor, options)
+            .build(multiFactory);
+
+    UrlRequest firstRequest = mock(UrlRequest.class);
+    UrlRequest secondRequest = mock(UrlRequest.class);
+    when(builder.build()).thenReturn(firstRequest, secondRequest);
+    com.bumptech.glide.load.Options loadOptions = new com.bumptech.glide.load.Options();
+    DataFetcher<ByteBuffer> byteBufferFetcher =
+        byteBufferLoader.buildLoadData(
+                new GlideUrl("http://www.google.com/shared_bytebuffer"), 100, 100, loadOptions)
+            .fetcher;
+    DataFetcher<InputStream> streamFetcher =
+        streamLoader.buildLoadData(
+                new GlideUrl("http://www.google.com/shared_stream"), 100, 100, loadOptions)
+            .fetcher;
+
+    byteBufferFetcher.loadData(Priority.NORMAL, callback);
+    Callback firstRequestCallback = urlRequestListenerCaptor.getValue();
+    streamFetcher.loadData(Priority.NORMAL, mock(DataCallback.class));
+    verify(firstRequest).start();
+    verify(secondRequest, never()).start();
+
+    UrlResponseInfo responseInfo = getInfo(4, HttpURLConnection.HTTP_OK);
+    firstRequestCallback.onResponseStarted(firstRequest, responseInfo);
+    firstRequestCallback.onReadCompleted(firstRequest, responseInfo, directBufferAtPosition(4, 4));
+    firstRequestCallback.onSucceeded(firstRequest, responseInfo);
+    verify(secondRequest, timeout(1000)).start();
+  }
+
+  @Test
+  public void cancelThenReRequestSameUrl_withLimiterOnly_preservesReplacementInJobs() {
+    Options limiterOnlyOptions = Options.builder().setMaxConcurrentRequests(1).build();
+    GlideExecutor executor = createManagedSingleThreadExecutor();
+    serializer =
+        new ChromiumRequestSerializer(
+            cronetRequestFactory, /* dataLogger= */ null, executor, limiterOnlyOptions);
+    UrlRequest firstRequest = mock(UrlRequest.class);
+    UrlRequest blockerRequest = mock(UrlRequest.class);
+    UrlRequest secondRequest = mock(UrlRequest.class);
+    UrlRequest fillerRequest = mock(UrlRequest.class);
+    UrlRequest afterRequest = mock(UrlRequest.class);
+    UrlRequest unusedRequest = mock(UrlRequest.class);
+    when(builder.build())
+        .thenReturn(
+            firstRequest,
+            blockerRequest,
+            secondRequest,
+            fillerRequest,
+            afterRequest,
+            unusedRequest);
+
+    loadWithSerializer("http://race.example", Priority.LOW).cancel();
+    Callback firstJobCallback = urlRequestListenerCaptor.getValue();
+    verify(firstRequest).start();
+    verify(firstRequest).cancel();
+
+    DataFetcher<ByteBuffer> replacementFetcher =
+        loadWithSerializer("http://race.example", Priority.LOW);
+    loadWithSerializer("http://blocker.example", Priority.HIGH);
+    loadWithSerializer("http://filler.example", Priority.NORMAL);
+    firstJobCallback.onCanceled(firstRequest, /* info= */ null);
+    verify(blockerRequest, timeout(1000)).start();
+    Callback blockerJobCallback = urlRequestListenerCaptor.getValue();
+
+    DataFetcher<ByteBuffer> promotedFetcher =
+        loadWithSerializer("http://race.example", Priority.IMMEDIATE);
+    blockerJobCallback.onCanceled(blockerRequest, /* info= */ null);
+    verify(secondRequest, timeout(1000)).start();
+    verify(fillerRequest, never()).start();
+    Callback secondJobCallback = urlRequestListenerCaptor.getValue();
+
+    replacementFetcher.cancel();
+    promotedFetcher.cancel();
+    verify(secondRequest).cancel();
+    DataFetcher<ByteBuffer> queuedReplacementFetcher =
+        loadWithSerializer("http://race.example", Priority.LOW);
+    loadWithSerializer("http://after.example", Priority.LOW);
+    secondJobCallback.onCanceled(secondRequest, /* info= */ null);
+    verify(fillerRequest, timeout(1000)).start();
+    Callback fillerJobCallback = urlRequestListenerCaptor.getValue();
+
+    queuedReplacementFetcher.cancel();
+    fillerJobCallback.onCanceled(fillerRequest, /* info= */ null);
+    verify(afterRequest, timeout(1000)).start();
+    verify(unusedRequest, never()).start();
+    verify(cronetRequestFactory, times(2))
+        .newRequest(eq("http://race.example"), anyInt(), any(), any());
+  }
+
+  @Test
+  public void
+      maxConcurrentRequests_whenDirectStartThrowsWithCatchDisabled_cleansUpJobNotifiesAndReleasesSlot() {
+    Options limiterOnlyOptions = Options.builder().setMaxConcurrentRequests(1).build();
+    serializer =
+        new ChromiumRequestSerializer(
+            cronetRequestFactory, /* dataLogger= */ null, /* executor= */ null, limiterOnlyOptions);
+    RuntimeException simulatedFailure = new IllegalStateException("start failed");
+    UrlRequest retrySameUrlRequest = mock(UrlRequest.class);
+    when(builder.build()).thenThrow(simulatedFailure).thenReturn(retrySameUrlRequest);
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> loadWithSerializer("http://direct-fail.example", Priority.NORMAL));
+    verify(callback).onLoadFailed(simulatedFailure);
+
+    loadWithSerializer("http://direct-fail.example", Priority.NORMAL);
+    verify(retrySameUrlRequest).start();
+  }
+
+  @Test
+  public void
+      maxConcurrentRequests_whenStartThrowsNonOomErrorWithCatchEnabled_releasesSlotForNextRequest() {
+    Options guardedLimitedOptions =
+        Options.builder().setMaxConcurrentRequests(1).setCatchBufferOutOfMemoryError(true).build();
+    serializer =
+        new ChromiumRequestSerializer(
+            cronetRequestFactory,
+            /* dataLogger= */ null,
+            /* executor= */ null,
+            guardedLimitedOptions);
+    AssertionError simulatedError = new AssertionError("non-OOM error");
+    UrlRequest recoveredRequest = mock(UrlRequest.class);
+    when(builder.build()).thenThrow(simulatedError).thenReturn(recoveredRequest);
+
+    assertThrows(
+        AssertionError.class,
+        () -> loadWithSerializer("http://non-oom-error.example", Priority.NORMAL));
+
+    loadWithSerializer("http://after-non-oom-error.example", Priority.NORMAL);
+    verify(recoveredRequest).start();
+  }
+
+  @Test
+  public void maxConcurrentRequests_whenExecutorRejectsCallback_releasesSlotForNextRequest() {
+    GlideExecutor shutdownExecutor = createManagedExecutorWithStrategy(err -> {});
+    shutdownExecutor.shutdownNow();
+    Options limiterOnlyOptions = Options.builder().setMaxConcurrentRequests(1).build();
+    serializer =
+        new ChromiumRequestSerializer(
+            cronetRequestFactory, /* dataLogger= */ null, shutdownExecutor, limiterOnlyOptions);
+    UrlRequest firstRequest = mock(UrlRequest.class);
+    UrlRequest secondRequest = mock(UrlRequest.class);
+    when(builder.build()).thenReturn(firstRequest, secondRequest);
+
+    loadWithSerializer("http://rejected-callback.example", Priority.NORMAL);
+    Callback firstCallback = urlRequestListenerCaptor.getValue();
+    loadWithSerializer("http://queued-after-reject.example", Priority.NORMAL);
+    verify(firstRequest).start();
+    verify(secondRequest, never()).start();
+
+    UrlResponseInfo rejectedInfo = getInfo(4, HttpURLConnection.HTTP_INTERNAL_ERROR);
+    assertThrows(
+        RejectedExecutionException.class,
+        () -> firstCallback.onFailed(firstRequest, rejectedInfo, null));
+    verify(secondRequest).start();
+  }
+
+  private DataFetcher<ByteBuffer> loadWithSerializer(String url, Priority priority) {
+    DataFetcher<ByteBuffer> fetcherForUrl =
+        new ChromiumUrlFetcher<>(serializer, parser, new GlideUrl(url));
+    fetcherForUrl.loadData(priority, callback);
+    return fetcherForUrl;
+  }
+
+  private static TestPendingJob enqueuePendingJob(
+      ConcurrencyLimiter limiter, Priority initialPriority) {
+    TestPendingJob pendingJob = new TestPendingJob();
+    assertThat(limiter.tryAcquireOrEnqueue(pendingJob, initialPriority)).isFalse();
+    return pendingJob;
+  }
+
+  private static final class TestPendingJob extends ConcurrencyLimiter.PendingJob {
+    @Override
+    @Nullable
+    ConcurrencyLimiter.PendingJob onDequeuedWithSlot() {
+      return null;
     }
   }
 
