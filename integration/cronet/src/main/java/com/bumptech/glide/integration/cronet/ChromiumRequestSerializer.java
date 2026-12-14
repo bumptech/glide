@@ -4,6 +4,8 @@ import android.util.Log;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.Nullable;
 import com.bumptech.glide.Priority;
+import com.bumptech.glide.integration.cronet.ChromiumUrlLoader.ConcurrencyLimiter;
+import com.bumptech.glide.integration.cronet.ChromiumUrlLoader.ConcurrencyLimiter.PendingJob;
 import com.bumptech.glide.integration.cronet.ChromiumUrlLoader.Options;
 import com.bumptech.glide.load.HttpException;
 import com.bumptech.glide.load.engine.executor.GlideExecutor;
@@ -21,10 +23,12 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.chromium.net.CronetException;
 import org.chromium.net.UrlRequest;
-import org.chromium.net.UrlRequest.Callback;
 import org.chromium.net.UrlResponseInfo;
 
 /**
@@ -52,6 +56,12 @@ import org.chromium.net.UrlResponseInfo;
  */
 final class ChromiumRequestSerializer {
   private static final String TAG = "ChromiumSerializer";
+
+  /**
+   * Initial {@link Job#generation} value for unpooled jobs, which are never recycled through {@link
+   * JobPool#put(Job)} and therefore never increment {@code generation}.
+   */
+  private static final int UNPOOLED_JOB_GENERATION = 0;
 
   private static final Map<Priority, Integer> GLIDE_TO_CHROMIUM_PRIORITY =
       new EnumMap<>(Priority.class);
@@ -122,7 +132,7 @@ final class ChromiumRequestSerializer {
   ChromiumRequestSerializer(
       CronetRequestFactory requestFactory,
       @Nullable DataLogger dataLogger,
-      @Nullable final GlideExecutor executor,
+      @Nullable final Executor executor,
       Options options,
       BufferQueue.BufferAllocator bufferAllocator) {
     this.requestFactory = requestFactory;
@@ -144,6 +154,7 @@ final class ChromiumRequestSerializer {
   }
 
   void startRequest(Priority priority, GlideUrl glideUrl, Listener listener) {
+    ConcurrencyLimiter limiter = options.concurrencyLimiter();
     boolean startNewRequest = false;
     Job job;
     final int jobGeneration;
@@ -151,47 +162,35 @@ final class ChromiumRequestSerializer {
       job = jobs.get(glideUrl);
       if (job == null) {
         startNewRequest = true;
-        boolean unpooled = options.discardBuffersOnCancel();
+        boolean unpooled = isolateJobLifecycle();
         job = unpooled ? jobPool.createUnpooled(glideUrl) : jobPool.get(glideUrl);
+        job.setInitialPriority(priority);
         jobs.put(glideUrl, job);
+      } else if (limiter != null) {
+        job.maybePromotePriority(priority, limiter);
       }
       jobGeneration = job.addListenerAndGetGeneration(listener);
     }
-
-    if (startNewRequest) {
-      if (Log.isLoggable(TAG, Log.VERBOSE)) {
-        Log.v(TAG, "Fetching image url using cronet" + " url: " + glideUrl);
+    if (!startNewRequest) {
+      return;
+    }
+    if (limiter == null) {
+      executeStartRequest(job, jobGeneration, /* promoted= */ false, listener);
+      return;
+    }
+    Map<String, String> headers;
+    try {
+      headers = glideUrl.getHeaders();
+    } catch (RuntimeException | Error error) {
+      if (shouldRethrowStartFailure(error, /* promoted= */ false)) {
+        launchPromotedChain(job.onStartFailed(error, listener));
+        throw error;
       }
-      job.priority = priority;
-      final UrlRequest cronetRequest;
-      if (options.catchBufferOutOfMemoryError()) {
-        try {
-          cronetRequest = buildAndStartCronetRequest(job);
-        } catch (RuntimeException | OutOfMemoryError error) {
-          job.onStartFailed(error);
-          return;
-        }
-      } else {
-        cronetRequest =
-            requestFactory
-                .newRequest(
-                    glideUrl.toStringUrl(),
-                    GLIDE_TO_CHROMIUM_PRIORITY.get(priority),
-                    glideUrl.getHeaders(),
-                    job)
-                .build();
-        cronetRequest.start();
-      }
-
-      // It's possible we will be cancelled between adding the job to the job list and starting the
-      // corresponding request. We don't want to hold a lock while starting the request, because
-      // starting the request may block for a while and we need cancellation to happen quickly (it
-      // happens on the main thread). Publish cronetRequest or detect pre-start cancellation under
-      // ChromiumRequestSerializer.this, checking jobGeneration in case start() already finished and
-      // returned this Job to jobPool.
-      if (job.publishRequestOrShouldCancel(jobGeneration, cronetRequest)) {
-        cronetRequest.cancel();
-      }
+      launchPromotedChain(job.onStartFailed(error, /* excludeListener= */ null));
+      return;
+    }
+    if (job.recordHeadersAndAcquireOrEnqueue(headers, limiter)) {
+      launchPromotedChain(executeStartRequest(job, jobGeneration, /* promoted= */ false, listener));
     }
   }
 
@@ -206,22 +205,89 @@ final class ChromiumRequestSerializer {
     }
   }
 
+  /**
+   * Builds and starts the Cronet request for {@code job}, returning the next queued {@link
+   * PendingJob} to promote if this job immediately releases its concurrency slot.
+   *
+   * @throws RuntimeException if starting a direct (non-promoted) request fails with a runtime
+   *     exception and {@link Options#catchBufferOutOfMemoryError()} is disabled.
+   * @throws Error if starting a direct (non-promoted) request fails with a non-OOM {@link Error},
+   *     or with {@link OutOfMemoryError} when {@link Options#catchBufferOutOfMemoryError()} is
+   *     disabled.
+   */
+  @Nullable
+  private PendingJob executeStartRequest(
+      Job job, int jobGeneration, boolean promoted, @Nullable Listener initiatingListener) {
+    if (options.concurrencyLimiter() != null) {
+      if (job.isCancelled()) {
+        return job.releaseSlot();
+      }
+      job.markStartTime();
+    }
+    if (Log.isLoggable(TAG, Log.VERBOSE)) {
+      Log.v(TAG, "Fetching image url using cronet" + " url: " + job.glideUrl);
+    }
+    final UrlRequest cronetRequest;
+    if (options.catchBufferOutOfMemoryError() || options.concurrencyLimiter() != null) {
+      try {
+        cronetRequest = buildAndStartCronetRequest(job);
+      } catch (RuntimeException | Error error) {
+        if (shouldRethrowStartFailure(error, promoted)) {
+          launchPromotedChain(job.onStartFailed(error, initiatingListener));
+          throw error;
+        }
+        return job.onStartFailed(error, /* excludeListener= */ null);
+      }
+    } else {
+      cronetRequest = buildAndStartCronetRequest(job);
+    }
+
+    // It's possible we will be cancelled between adding the job to the job list and starting the
+    // corresponding request. We don't want to hold a lock while starting the request, because
+    // starting the request may block for a while and we need cancellation to happen quickly (it
+    // happens on the main thread). Publish cronetRequest or detect pre-start cancellation under
+    // ChromiumRequestSerializer.this, checking jobGeneration in case start() already finished and
+    // returned this Job to jobPool.
+    if (job.publishRequestOrShouldCancel(jobGeneration, cronetRequest)) {
+      cronetRequest.cancel();
+    }
+    return null;
+  }
+
+  private boolean shouldRethrowStartFailure(Throwable error, boolean promoted) {
+    return !promoted
+        && (!options.catchBufferOutOfMemoryError()
+            || !(error instanceof RuntimeException || error instanceof OutOfMemoryError));
+  }
+
   private UrlRequest buildAndStartCronetRequest(Job job) {
+    Map<String, String> headers =
+        options.concurrencyLimiter() != null ? job.headers() : job.glideUrl.getHeaders();
     UrlRequest cronetRequest =
         requestFactory
             .newRequest(
                 job.glideUrl.toStringUrl(),
-                GLIDE_TO_CHROMIUM_PRIORITY.get(job.priority),
-                job.glideUrl.getHeaders(),
+                GLIDE_TO_CHROMIUM_PRIORITY.get(job.priority()),
+                headers,
                 job)
             .build();
     cronetRequest.start();
     return cronetRequest;
   }
 
+  private boolean isolateJobLifecycle() {
+    return options.discardBuffersOnCancel() || options.concurrencyLimiter() != null;
+  }
+
+  private static void launchPromotedChain(@Nullable PendingJob first) {
+    for (PendingJob cur = first; cur != null; ) {
+      cur = cur.onDequeuedWithSlot();
+    }
+  }
+
   private boolean guardJobIdentity() {
     return options.guardActiveJobEviction()
-        || options.discardBuffersOnCancel()
+        || isolateJobLifecycle()
         || options.catchBufferOutOfMemoryError();
   }
 
@@ -242,11 +308,19 @@ final class ChromiumRequestSerializer {
    *
    * <p>Cronet requests are cancelled when all listeners are removed.
    */
-  private class Job extends Callback {
+  private final class Job extends UrlRequest.Callback {
     private final List<Listener> listeners = new ArrayList<>(2);
 
     private GlideUrl glideUrl;
+
+    @GuardedBy("ChromiumRequestSerializer.this")
     private Priority priority;
+
+    @GuardedBy("ChromiumRequestSerializer.this")
+    @Nullable
+    private Map<String, String> resolvedHeaders;
+
+    @Nullable private final AtomicBoolean occupiesSlot;
     private long startTime;
 
     // Incremented in clearListeners() each time this Job is returned to JobPool for reuse so
@@ -278,24 +352,95 @@ final class ChromiumRequestSerializer {
     private BufferQueue.DiscardableBuilder discardableBuilder;
 
     private final Supplier<Executor> executorSupplier;
+    @Nullable private final PendingJob pendingHandle;
 
-    Job(Supplier<Executor> executorSupplier) {
+    private Job(Supplier<Executor> executorSupplier) {
       this.executorSupplier = executorSupplier;
+      if (options.concurrencyLimiter() != null) {
+        this.occupiesSlot = new AtomicBoolean(false);
+        this.pendingHandle =
+            new PendingJob(() -> {
+              occupiesSlot.set(true);
+              return executeStartRequest(
+                  Job.this,
+                  UNPOOLED_JOB_GENERATION,
+                  /* promoted= */ true,
+                  /* initiatingListener= */ null);
+            });
+      } else {
+        this.occupiesSlot = null;
+        this.pendingHandle = null;
+      }
     }
 
-    void init(GlideUrl glideUrl) {
+    @Nullable
+    private PendingJob releaseSlot() {
+      ConcurrencyLimiter limiter = options.concurrencyLimiter();
+      return limiter != null && occupiesSlot != null && occupiesSlot.compareAndSet(true, false)
+          ? limiter.releaseAndPollNext()
+          : null;
+    }
+
+    private void init(GlideUrl glideUrl) {
       startTime = System.currentTimeMillis();
       this.glideUrl = glideUrl;
     }
 
-    int addListenerAndGetGeneration(Listener listener) {
+    private void markStartTime() {
+      startTime = System.currentTimeMillis();
+    }
+
+    private void setInitialPriority(Priority initialPriority) {
+      synchronized (ChromiumRequestSerializer.this) {
+        priority = initialPriority;
+      }
+    }
+
+    private boolean recordHeadersAndAcquireOrEnqueue(
+        Map<String, String> headers, ConcurrencyLimiter limiter) {
+      synchronized (ChromiumRequestSerializer.this) {
+        if (isCancelled || isFinished) {
+          isFinished = true;
+          return false;
+        }
+        resolvedHeaders = headers;
+        if (pendingHandle != null) {
+          boolean acquired = limiter.tryAcquireOrEnqueue(pendingHandle, priority);
+          if (acquired && occupiesSlot != null) {
+            occupiesSlot.set(true);
+          }
+          return acquired;
+        }
+        return true;
+      }
+    }
+
+    @Nullable
+    private Map<String, String> headers() {
+      synchronized (ChromiumRequestSerializer.this) {
+        return resolvedHeaders;
+      }
+    }
+
+    private void maybePromotePriority(Priority newPriority, ConcurrencyLimiter limiter) {
+      synchronized (ChromiumRequestSerializer.this) {
+        if (newPriority.compareTo(priority) < 0) {
+          priority = newPriority;
+          if (pendingHandle != null) {
+            limiter.maybePromote(pendingHandle, newPriority);
+          }
+        }
+      }
+    }
+
+    private int addListenerAndGetGeneration(Listener listener) {
       synchronized (ChromiumRequestSerializer.this) {
         listeners.add(listener);
         return generation;
       }
     }
 
-    boolean publishRequestOrShouldCancel(int expectedGeneration, UrlRequest cronetRequest) {
+    private boolean publishRequestOrShouldCancel(int expectedGeneration, UrlRequest cronetRequest) {
       synchronized (ChromiumRequestSerializer.this) {
         if (isFinished) {
           return false;
@@ -317,32 +462,62 @@ final class ChromiumRequestSerializer {
       }
     }
 
-    void onStartFailed(Throwable cause) {
+    @Nullable
+    private PendingJob onStartFailed(Throwable cause, @Nullable Listener excludeListener) {
+      PendingJob next = null;
+      boolean slotReleased = false;
       List<Listener> toNotify = null;
-      synchronized (ChromiumRequestSerializer.this) {
-        if (!isFinished && !isCancelled) {
-          isFinished = true;
-          if (jobs.get(glideUrl) == this) {
-            jobs.remove(glideUrl);
+      try {
+        synchronized (ChromiumRequestSerializer.this) {
+          if (!isFinished) {
+            isFinished = true;
+            if (jobs.get(glideUrl) == this) {
+              jobs.remove(glideUrl);
+            }
+            if (!isCancelled) {
+              try {
+                for (int i = 0, size = listeners.size(); i < size; i++) {
+                  Listener listener = listeners.get(i);
+                  if (!Objects.equals(listener, excludeListener)) {
+                    if (toNotify == null) {
+                      toNotify = new ArrayList<>(size);
+                    }
+                    toNotify.add(listener);
+                  }
+                }
+              } finally {
+                listeners.clear();
+              }
+            }
           }
-          toNotify = new ArrayList<>(listeners);
-          listeners.clear();
         }
-      }
-      Exception failure = cause instanceof Exception ? (Exception) cause : new IOException(cause);
-      for (int i = 0; toNotify != null && i < toNotify.size(); i++) {
-        toNotify.get(i).onRequestFailed(failure);
+        next = releaseSlot();
+        slotReleased = true;
+        if (toNotify != null) {
+          Exception failure =
+              cause instanceof Exception ? (Exception) cause : new IOException(cause);
+          for (int i = 0, size = toNotify.size(); i < size; i++) {
+            toNotify.get(i).onRequestFailed(failure);
+          }
+        }
+        return next;
+      } catch (RuntimeException | Error thrown) {
+        if (!slotReleased) {
+          next = releaseSlot();
+        }
+        launchPromotedChain(next);
+        throw thrown;
       }
     }
 
-    void removeListener(Listener listener) {
+    private void removeListener(Listener listener) {
       UrlRequest requestToCancel = null;
       BufferQueue.DiscardableBuilder builderToDiscard = null;
       synchronized (ChromiumRequestSerializer.this) {
         // Note: multiple cancellation calls + a subsequent request for a url may mean we fail to
         // remove the listener here because that listener is actually for a previous request. Since
         // that race is harmless, we simply ignore it.
-        if (options.discardBuffersOnCancel() && (isFinished || isCancelled)) {
+        if (isolateJobLifecycle() && (isFinished || isCancelled)) {
           return;
         }
         if (options.catchBufferOutOfMemoryError() && isFinished) {
@@ -363,6 +538,10 @@ final class ChromiumRequestSerializer {
           // Only remove the entry if it still maps to this Job (see onRequestFinished).
           if (!guardJobIdentity() || jobs.get(glideUrl) == this) {
             jobs.remove(glideUrl);
+          }
+          ConcurrencyLimiter limiter = options.concurrencyLimiter();
+          if (limiter != null && pendingHandle != null && limiter.removePending(pendingHandle)) {
+            isFinished = true;
           }
         }
       }
@@ -497,15 +676,21 @@ final class ChromiumRequestSerializer {
     @Override
     public void onSucceeded(UrlRequest request, final UrlResponseInfo info) {
       boolean cancelled = options.discardBuffersOnCancel() && isCancelled();
-      executorSupplier
-          .get()
-          .execute(
-              new PriorityRunnable(completionPriority(cancelled)) {
-                @Override
-                public void run() {
-                  runSucceeded(info);
-                }
-              });
+      executeOrReleaseSlot(
+          new PriorityRunnable(completionPriority(cancelled)) {
+            @Override
+            public void run() {
+              if (options.concurrencyLimiter() == null) {
+                runSucceeded(info);
+                return;
+              }
+              try {
+                runSucceeded(info);
+              } finally {
+                launchPromotedChain(releaseSlot());
+              }
+            }
+          });
     }
 
     @Override
@@ -514,16 +699,13 @@ final class ChromiumRequestSerializer {
       if (options.discardBuffersOnCancel()) {
         discardBuilder();
       }
-      executorSupplier
-          .get()
-          .execute(
-              new PriorityRunnable(completionPriority(/* expedite= */ true)) {
-                @Override
-                public void run() {
-                  onRequestFinished(
-                      urlResponseInfo, e, /* wasCancelled= */ false, /* buffer= */ null);
-                }
-              });
+      executeOrReleaseSlot(
+          new PriorityRunnable(completionPriority(/* expedite= */ true)) {
+            @Override
+            public void run() {
+              onRequestFinished(urlResponseInfo, e, /* wasCancelled= */ false, /* buffer= */ null);
+            }
+          });
     }
 
     @Override
@@ -531,25 +713,23 @@ final class ChromiumRequestSerializer {
       if (options.discardBuffersOnCancel()) {
         discardBuilder();
       }
-      executorSupplier
-          .get()
-          .execute(
-              new PriorityRunnable(completionPriority(/* expedite= */ true)) {
-                @Override
-                public void run() {
-                  if (options.catchBufferOutOfMemoryError()) {
-                    IOException failure = readFailureException();
-                    onRequestFinished(
-                        urlResponseInfo,
-                        /* e= */ failure,
-                        /* wasCancelled= */ failure == null,
-                        /* buffer= */ null);
-                    return;
-                  }
-                  onRequestFinished(
-                      urlResponseInfo, /* e= */ null, /* wasCancelled= */ true, /* buffer= */ null);
-                }
-              });
+      executeOrReleaseSlot(
+          new PriorityRunnable(completionPriority(/* expedite= */ true)) {
+            @Override
+            public void run() {
+              if (options.catchBufferOutOfMemoryError()) {
+                IOException failure = readFailureException();
+                onRequestFinished(
+                    urlResponseInfo,
+                    /* e= */ failure,
+                    /* wasCancelled= */ failure == null,
+                    /* buffer= */ null);
+                return;
+              }
+              onRequestFinished(
+                  urlResponseInfo, /* e= */ null, /* wasCancelled= */ true, /* buffer= */ null);
+            }
+          });
     }
 
     private void recordReadFailureAndCancel(
@@ -641,8 +821,14 @@ final class ChromiumRequestSerializer {
       }
     }
 
+    private Priority priority() {
+      synchronized (ChromiumRequestSerializer.this) {
+        return priority;
+      }
+    }
+
     private Priority completionPriority(boolean expedite) {
-      return options.discardBuffersOnCancel() && expedite ? Priority.IMMEDIATE : priority;
+      return options.discardBuffersOnCancel() && expedite ? Priority.IMMEDIATE : priority();
     }
 
     @Nullable
@@ -654,10 +840,83 @@ final class ChromiumRequestSerializer {
       }
     }
 
+    private void executeOrReleaseSlot(Runnable task) {
+      if (options.concurrencyLimiter() == null) {
+        executorSupplier.get().execute(task);
+        return;
+      }
+      try {
+        executorSupplier.get().execute(task);
+      } catch (RuntimeException | Error error) {
+        List<Listener> toNotify = null;
+        BufferQueue.DiscardableBuilder toDiscard = null;
+        PendingJob next = null;
+        boolean slotReleased = false;
+        try {
+          synchronized (ChromiumRequestSerializer.this) {
+            boolean shouldNotify = !isFinished && !isCancelled && !listeners.isEmpty();
+            isFinished = true;
+            request = null;
+            if (jobs.get(glideUrl) == this) {
+              jobs.remove(glideUrl);
+            }
+            toDiscard = discardableBuilder;
+            discardableBuilder = null;
+            try {
+              if (shouldNotify) {
+                toNotify = new ArrayList<>(listeners);
+              }
+            } finally {
+              listeners.clear();
+            }
+          }
+          if (toDiscard != null) {
+            toDiscard.discard();
+            toDiscard = null;
+          }
+          builder = null;
+          next = releaseSlot();
+          slotReleased = true;
+          if (toNotify != null) {
+            Exception failure =
+                error instanceof Exception
+                    ? (Exception) error
+                    : new RejectedExecutionException("Failed to schedule completion", error);
+            for (int i = 0, size = toNotify.size(); i < size; i++) {
+              toNotify.get(i).onRequestFailed(failure);
+            }
+          }
+        } finally {
+          if (toDiscard != null) {
+            toDiscard.discard();
+          }
+          builder = null;
+          if (!slotReleased) {
+            next = releaseSlot();
+          }
+          launchPromotedChain(next);
+        }
+        throw error;
+      }
+    }
+
     private void onRequestFinished(
         UrlResponseInfo info, @Nullable IOException e, boolean wasCancelled, ByteBuffer buffer) {
+      if (options.concurrencyLimiter() == null) {
+        finishRequest(info, e, wasCancelled, buffer);
+        return;
+      }
+      try {
+        finishRequest(info, e, wasCancelled, buffer);
+      } finally {
+        launchPromotedChain(releaseSlot());
+      }
+    }
+
+    private void finishRequest(
+        UrlResponseInfo info, @Nullable IOException e, boolean wasCancelled, ByteBuffer buffer) {
       synchronized (ChromiumRequestSerializer.this) {
-        if (options.discardBuffersOnCancel() || options.catchBufferOutOfMemoryError()) {
+        if (isolateJobLifecycle() || options.catchBufferOutOfMemoryError()) {
           isFinished = true;
           request = null;
           wasCancelled = wasCancelled || isCancelled;
@@ -686,8 +945,9 @@ final class ChromiumRequestSerializer {
       if (dataLogger != null) {
         dataLogger.logNetworkData(info, startTime, responseStartTimeMs, endTimeMs);
       }
-      if (options.discardBuffersOnCancel()) {
+      if (isolateJobLifecycle()) {
         discardBuilder();
+        builder = null;
         return;
       }
       builder = null;
