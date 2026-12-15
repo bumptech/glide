@@ -69,9 +69,13 @@ public class UriLoader<Data> implements ModelLoader<Uri, Data> {
 
     private final ContentResolver contentResolver;
     private final boolean useMediaStoreApisIfAvailable;
+    private final boolean enableCancellableStream;
 
     public StreamFactory(ContentResolver contentResolver) {
-      this(contentResolver, /* useMediaStoreApisIfAvailable */ false);
+      this(
+          contentResolver,
+          /* useMediaStoreApisIfAvailable= */ false,
+          /* enableCancellableStream= */ false);
     }
 
     /**
@@ -79,13 +83,26 @@ public class UriLoader<Data> implements ModelLoader<Uri, Data> {
      * future version.
      */
     public StreamFactory(ContentResolver contentResolver, boolean useMediaStoreApisIfAvailable) {
+      this(contentResolver, useMediaStoreApisIfAvailable, /* enableCancellableStream= */ false);
+    }
+
+    /**
+     * useMediaStoreApisIfAvailable and enableCancellableStream are part of experiments and the
+     * constructor can be removed in a future version.
+     */
+    public StreamFactory(
+        ContentResolver contentResolver,
+        boolean useMediaStoreApisIfAvailable,
+        boolean enableCancellableStream) {
       this.contentResolver = contentResolver;
       this.useMediaStoreApisIfAvailable = useMediaStoreApisIfAvailable;
+      this.enableCancellableStream = enableCancellableStream;
     }
 
     @Override
     public DataFetcher<InputStream> build(Uri uri) {
-      return new StreamLocalUriFetcher(contentResolver, uri, useMediaStoreApisIfAvailable);
+      return new StreamLocalUriFetcher(
+          contentResolver, uri, useMediaStoreApisIfAvailable, enableCancellableStream);
     }
 
     @NonNull

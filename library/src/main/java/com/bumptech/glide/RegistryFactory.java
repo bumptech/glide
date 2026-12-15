@@ -349,7 +349,7 @@ final class RegistryFactory {
             Registry.BUCKET_ANIMATION,
             InputStream.class,
             GifDrawable.class,
-            new StreamGifDecoder(imageHeaderParsers, byteBufferGifDecoder, arrayPool))
+            new StreamGifDecoder(imageHeaderParsers, byteBufferGifDecoder, arrayPool, experiments))
         .append(
             Registry.BUCKET_ANIMATION, ByteBuffer.class, GifDrawable.class, byteBufferGifDecoder)
         .append(GifDrawable.class, new GifDrawableEncoder())
@@ -508,6 +508,8 @@ final class RegistryFactory {
     }
     boolean useMediaStoreOpenFileApisIfPossible =
         experiments.isEnabled(UseMediaStoreOpenFileApisIfPossible.class);
+    boolean enableCancellableStreamLocalUriFetcher =
+        experiments.isEnabled(GlideBuilder.EnableStreamGifMemoryOptimization.class);
     if (prioritizeFileDescriptorOverInputStream) {
       registry
           .append(
@@ -523,13 +525,19 @@ final class RegistryFactory {
           .append(
               Uri.class,
               InputStream.class,
-              new UriLoader.StreamFactory(contentResolver, useMediaStoreOpenFileApisIfPossible));
+              new UriLoader.StreamFactory(
+                  contentResolver,
+                  useMediaStoreOpenFileApisIfPossible,
+                  enableCancellableStreamLocalUriFetcher));
     } else {
       registry
           .append(
               Uri.class,
               InputStream.class,
-              new UriLoader.StreamFactory(contentResolver, useMediaStoreOpenFileApisIfPossible))
+              new UriLoader.StreamFactory(
+                  contentResolver,
+                  useMediaStoreOpenFileApisIfPossible,
+                  enableCancellableStreamLocalUriFetcher))
           .append(
               Uri.class,
               ParcelFileDescriptor.class,
