@@ -228,15 +228,18 @@ internal class AppGlideModuleParser(
         packageName: String,
         extractLibraryModuleNamesFromIndex: (KSDeclaration) -> List<String>,
     ) = buildList {
-        resolver.getDeclarationsFromPackage(packageName).forEach { index: KSDeclaration ->
-            val libraryGlideModuleNames = extractLibraryModuleNamesFromIndex(index)
-            if (libraryGlideModuleNames.isNotEmpty()) {
-                environment.logger.info(
-                    "Found index annotation: $index with modules: $libraryGlideModuleNames"
-                )
-                add(IndexAndLibraryModuleNames(index, libraryGlideModuleNames))
+        resolver
+            .getDeclarationsFromPackage(packageName)
+            .sortedBy { it.qualifiedName?.asString() }
+            .forEach { index: KSDeclaration ->
+                val libraryGlideModuleNames = extractLibraryModuleNamesFromIndex(index)
+                if (libraryGlideModuleNames.isNotEmpty()) {
+                    environment.logger.info(
+                        "Found index annotation: $index with modules: $libraryGlideModuleNames"
+                    )
+                    add(IndexAndLibraryModuleNames(index, libraryGlideModuleNames))
+                }
             }
-        }
     }
 
     private fun extractGlideModulesFromJavaIndexAnnotation(index: KSDeclaration): List<String> {
