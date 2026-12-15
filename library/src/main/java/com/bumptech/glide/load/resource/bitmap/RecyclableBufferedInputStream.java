@@ -17,12 +17,18 @@ package com.bumptech.glide.load.resource.bitmap;
  *  limitations under the License.
  */
 
+import android.content.res.AssetFileDescriptor;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
+import com.bumptech.glide.load.data.StreamLocalUriFetcher;
 import com.bumptech.glide.load.engine.bitmap_recycle.ArrayPool;
+import java.io.FileInputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 
 /**
  * Wraps an existing {@link InputStream} and <em>buffers</em> the input. Expensive interaction with
@@ -103,6 +109,80 @@ public class RecyclableBufferedInputStream extends FilterInputStream {
   @SuppressWarnings("WeakerAccess")
   public synchronized void fixMarkLimit() {
     marklimit = buf.length;
+  }
+
+  /**
+   * Returns {@code true} if the wrapped stream is a {@link
+   * StreamLocalUriFetcher.CancellableInputStream} that has already been cancelled.
+   */
+  public synchronized boolean isUnderlyingStreamCancelled() {
+    InputStream localIn = in;
+    return localIn instanceof StreamLocalUriFetcher.CancellableInputStream
+        && ((StreamLocalUriFetcher.CancellableInputStream) localIn).isCancelled();
+  }
+
+  /**
+   * Attempts to memory-map the underlying whole-file {@link FileInputStream} read-only (0 bytes on
+   * the Java heap) when the stream started at file offset 0. Returns {@code null} if not possible.
+   */
+  @Nullable
+  public synchronized ByteBuffer tryMapFileAsReadOnlyByteBuffer() throws IOException {
+    InputStream localIn = in;
+    if (buf == null || localIn == null) {
+      return null;
+    }
+    if (localIn instanceof StreamLocalUriFetcher.CancellableInputStream) {
+      StreamLocalUriFetcher.CancellableInputStream cancellable =
+          (StreamLocalUriFetcher.CancellableInputStream) localIn;
+      if (cancellable.isCancelled()) {
+        throw new StreamLocalUriFetcher.CancelledIoException();
+      }
+      localIn = cancellable.getWrappedStream();
+    }
+    if (pos != 0) {
+      return null;
+    }
+    if (localIn instanceof FileInputStream
+        && !(localIn instanceof AssetFileDescriptor.AutoCloseInputStream)) {
+      try {
+        FileChannel channel = ((FileInputStream) localIn).getChannel();
+        long fileSize = channel.size();
+        if (fileSize > 0 && fileSize <= Integer.MAX_VALUE && channel.position() == count) {
+          return channel.map(FileChannel.MapMode.READ_ONLY, 0, fileSize);
+        }
+      } catch (IOException | IllegalArgumentException e) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Returns the exact remaining byte count if the underlying stream is a seekable whole-file {@link
+   * FileInputStream}, or {@code -1} if unknown or non-seekable.
+   */
+  public synchronized long getRemainingFileSizeIfSeekable() {
+    InputStream localIn = in;
+    if (buf == null || localIn == null) {
+      return -1L;
+    }
+    if (localIn instanceof StreamLocalUriFetcher.CancellableInputStream) {
+      localIn = ((StreamLocalUriFetcher.CancellableInputStream) localIn).getWrappedStream();
+    }
+    if (localIn instanceof FileInputStream
+        && !(localIn instanceof AssetFileDescriptor.AutoCloseInputStream)) {
+      try {
+        FileChannel channel = ((FileInputStream) localIn).getChannel();
+        long fileSize = channel.size();
+        long channelPos = channel.position();
+        if (fileSize > 0 && channelPos >= 0 && fileSize >= channelPos) {
+          return (fileSize - channelPos) + (count - pos);
+        }
+      } catch (IOException | IllegalArgumentException e) {
+        return -1L;
+      }
+    }
+    return -1L;
   }
 
   public synchronized void release() {

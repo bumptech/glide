@@ -9,11 +9,17 @@ import static org.junit.Assert.assertTrue;
 import com.bumptech.glide.load.engine.bitmap_recycle.ArrayPool;
 import com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool;
 import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
@@ -26,6 +32,8 @@ public class RecyclableBufferedInputStreamTest {
 
   private static final int DATA_SIZE = 30;
   private static final int BUFFER_SIZE = 10;
+
+  @Rule public final TemporaryFolder tempFolder = new TemporaryFolder();
 
   private RecyclableBufferedInputStream stream;
   private byte[] data;
@@ -290,6 +298,57 @@ public class RecyclableBufferedInputStreamTest {
     stream.read(new byte[BUFFER_SIZE], 0, BUFFER_SIZE);
     stream.read();
     assertThrows(RecyclableBufferedInputStream.InvalidMarkException.class, () -> stream.reset());
+  }
+
+  @Test
+  public void getRemainingFileSizeIfSeekable_returnsRemainingBytes() throws IOException {
+    File file = tempFolder.newFile("offset.bin");
+    try (FileOutputStream fos = new FileOutputStream(file)) {
+      fos.write(data);
+    }
+    try (FileInputStream fis = new FileInputStream(file);
+        RecyclableBufferedInputStream rbis =
+            new RecyclableBufferedInputStream(fis, byteArrayPool, BUFFER_SIZE)) {
+      assertThat(rbis.getRemainingFileSizeIfSeekable()).isEqualTo(DATA_SIZE);
+      assertEquals(0, rbis.read());
+      assertThat(rbis.getRemainingFileSizeIfSeekable()).isEqualTo(DATA_SIZE - 1);
+    }
+  }
+
+  @Test
+  public void tryMapFileAsReadOnlyByteBuffer_afterMarkAndReset_mapsWholeFile() throws IOException {
+    File file = tempFolder.newFile("mapped.bin");
+    try (FileOutputStream fos = new FileOutputStream(file)) {
+      fos.write(data);
+    }
+    try (FileInputStream fis = new FileInputStream(file);
+        RecyclableBufferedInputStream rbis =
+            new RecyclableBufferedInputStream(fis, byteArrayPool, BUFFER_SIZE)) {
+      rbis.mark(BUFFER_SIZE);
+      assertEquals(0, rbis.read());
+      rbis.reset();
+
+      ByteBuffer mapped = rbis.tryMapFileAsReadOnlyByteBuffer();
+      assertThat(mapped).isNotNull();
+      assertThat(mapped.isReadOnly()).isTrue();
+      byte[] actual = new byte[mapped.remaining()];
+      mapped.get(actual);
+      assertThat(actual).isEqualTo(data);
+    }
+  }
+
+  @Test
+  public void tryMapFileAsReadOnlyByteBuffer_whenPositionNonZero_returnsNull() throws IOException {
+    File file = tempFolder.newFile("offset_mmap.bin");
+    try (FileOutputStream fos = new FileOutputStream(file)) {
+      fos.write(data);
+    }
+    try (FileInputStream fis = new FileInputStream(file);
+        RecyclableBufferedInputStream rbis =
+            new RecyclableBufferedInputStream(fis, byteArrayPool, BUFFER_SIZE)) {
+      assertEquals(0, rbis.read());
+      assertThat(rbis.tryMapFileAsReadOnlyByteBuffer()).isNull();
+    }
   }
 
   private static final class CloseTrackingInputStream extends InputStream {
