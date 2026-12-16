@@ -822,7 +822,8 @@ public final class GlideBuilder {
    * Set to {@code true} to call {@link
    * com.bumptech.glide.load.engine.ExperimentalPeekableResource#peek()} instead of {@link
    * com.bumptech.glide.load.engine.Resource#get()} when Glide only needs to inspect a decoded
-   * resource before delivering it.
+   * resource before delivering it, including in optional {@link
+   * com.bumptech.glide.load.resource.bitmap.DrawableTransformation} checks.
    *
    * <p>Defaults to {@code false}. This is an experimental API that may be removed in the future.
    */
