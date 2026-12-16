@@ -1,6 +1,7 @@
 package com.bumptech.glide.load.data.resource;
 
 import static com.bumptech.glide.RobolectricConstants.ROBOLECTRIC_SDK;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.mock;
@@ -24,6 +25,7 @@ import java.io.InputStream;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -102,5 +104,51 @@ public class StreamLocalUriFetcherTest {
     fetcher.loadData(Priority.LOW, callback);
 
     verify(callback).onLoadFailed(isA(FileNotFoundException.class));
+  }
+
+  @Test
+  public void loadResource_whenCancellationDisabled_returnsRawInputStream() {
+    Context context = ApplicationProvider.getApplicationContext();
+    Uri uri = Uri.parse("file://raw_stream");
+
+    ContentResolver contentResolver = context.getContentResolver();
+    ContentResolverShadow shadow = Shadow.extract(contentResolver);
+    ByteArrayInputStream raw = new ByteArrayInputStream(new byte[] {1, 2, 3});
+    shadow.registerInputStream(uri, raw);
+
+    StreamLocalUriFetcher fetcher =
+        new StreamLocalUriFetcher(
+            context.getContentResolver(), uri, /* useMediaStoreApisIfAvailable= */ false);
+    fetcher.loadData(Priority.NORMAL, callback);
+
+    verify(callback).onDataReady(eq(raw));
+  }
+
+  @Test
+  public void cancel_whenCancellationEnabled_abortsSubsequentReadsWithCancelledIoException() {
+    Context context = ApplicationProvider.getApplicationContext();
+    Uri uri = Uri.parse("file://cancel_me");
+
+    ContentResolver contentResolver = context.getContentResolver();
+    ContentResolverShadow shadow = Shadow.extract(contentResolver);
+    shadow.registerInputStream(uri, new ByteArrayInputStream(new byte[] {1, 2, 3}));
+
+    StreamLocalUriFetcher fetcher =
+        new StreamLocalUriFetcher(
+            context.getContentResolver(),
+            uri,
+            /* useMediaStoreApisIfAvailable= */ false,
+            /* enableCancellation= */ true);
+    fetcher.loadData(Priority.NORMAL, callback);
+
+    ArgumentCaptor<InputStream> captor = ArgumentCaptor.forClass(InputStream.class);
+    verify(callback).onDataReady(captor.capture());
+    InputStream stream = captor.getValue();
+
+    fetcher.cancel();
+
+    assertThrows(StreamLocalUriFetcher.CancelledIoException.class, stream::read);
+    assertThrows(
+        StreamLocalUriFetcher.CancelledIoException.class, () -> stream.read(new byte[4], 0, 4));
   }
 }

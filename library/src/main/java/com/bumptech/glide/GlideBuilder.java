@@ -819,6 +819,25 @@ public final class GlideBuilder {
   }
 
   /**
+   * Set to {@code true} to reduce Java heap allocations when decoding animated GIFs from {@link
+   * java.io.InputStream}s: fixes {@link
+   * com.bumptech.glide.load.resource.bitmap.RecyclableBufferedInputStream}'s mark limit before full
+   * stream reads, streams GIF data into a pre-sized or 1.5x-growing direct {@link
+   * java.nio.ByteBuffer} using pooled chunks instead of an unbounded {@link
+   * java.io.ByteArrayOutputStream}, and wraps {@link
+   * com.bumptech.glide.load.data.StreamLocalUriFetcher} streams so cancelled loads abort promptly.
+   *
+   * <p>Defaults to {@code false}.
+   *
+   * <p>This is an experimental API that may be removed in the future.
+   */
+  @CanIgnoreReturnValue
+  public GlideBuilder experimentalSetEnableStreamGifMemoryOptimization(boolean isEnabled) {
+    glideExperimentsBuilder.update(new EnableStreamGifMemoryOptimization(), isEnabled);
+    return this;
+  }
+
+  /**
    * @deprecated This method does nothing. It will be hard coded and removed in a future release
    *     without further warning.
    */
@@ -1001,6 +1020,9 @@ public final class GlideBuilder {
 
   /** See {@link #experimentalSetStripSensitiveHeadersOnCrossOriginRedirects(boolean)}. */
   public static final class StripSensitiveHeadersOnCrossOriginRedirects implements Experiment {}
+
+  /** See {@link #experimentalSetEnableStreamGifMemoryOptimization(boolean)}. */
+  public static final class EnableStreamGifMemoryOptimization implements Experiment {}
 
   /** See {@link #setLogRequestOrigins(boolean)}. */
   public static final class LogRequestOrigins implements Experiment {}

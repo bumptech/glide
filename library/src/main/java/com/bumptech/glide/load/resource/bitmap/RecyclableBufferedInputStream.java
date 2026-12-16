@@ -17,12 +17,16 @@ package com.bumptech.glide.load.resource.bitmap;
  *  limitations under the License.
  */
 
+import android.content.res.AssetFileDescriptor;
 import androidx.annotation.NonNull;
 import androidx.annotation.VisibleForTesting;
+import com.bumptech.glide.load.data.StreamLocalUriFetcher;
 import com.bumptech.glide.load.engine.bitmap_recycle.ArrayPool;
+import java.io.FileInputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.channels.FileChannel;
 
 /**
  * Wraps an existing {@link InputStream} and <em>buffers</em> the input. Expensive interaction with
@@ -103,6 +107,44 @@ public class RecyclableBufferedInputStream extends FilterInputStream {
   @SuppressWarnings("WeakerAccess")
   public synchronized void fixMarkLimit() {
     marklimit = buf.length;
+  }
+
+  /**
+   * Returns {@code true} if the wrapped stream is a {@link
+   * StreamLocalUriFetcher.CancellableInputStream} that has already been cancelled.
+   */
+  public synchronized boolean isUnderlyingStreamCancelled() {
+    InputStream localIn = in;
+    return localIn instanceof StreamLocalUriFetcher.CancellableInputStream
+        && ((StreamLocalUriFetcher.CancellableInputStream) localIn).isCancelled();
+  }
+
+  /**
+   * Returns the exact remaining byte count if the underlying stream is a seekable whole-file {@link
+   * FileInputStream}, or {@code -1} if unknown or non-seekable.
+   */
+  public synchronized long getRemainingFileSizeIfSeekable() {
+    InputStream localIn = in;
+    if (buf == null || localIn == null) {
+      return -1L;
+    }
+    if (localIn instanceof StreamLocalUriFetcher.CancellableInputStream) {
+      localIn = ((StreamLocalUriFetcher.CancellableInputStream) localIn).getWrappedStream();
+    }
+    if (localIn instanceof FileInputStream
+        && !(localIn instanceof AssetFileDescriptor.AutoCloseInputStream)) {
+      try {
+        FileChannel channel = ((FileInputStream) localIn).getChannel();
+        long fileSize = channel.size();
+        long channelPos = channel.position();
+        if (fileSize > 0 && channelPos >= 0 && fileSize >= channelPos) {
+          return (fileSize - channelPos) + (count - pos);
+        }
+      } catch (IOException | IllegalArgumentException e) {
+        return -1L;
+      }
+    }
+    return -1L;
   }
 
   public synchronized void release() {

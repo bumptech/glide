@@ -10,6 +10,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.RequiresExtension;
 import com.bumptech.glide.load.data.mediastore.MediaStoreUtil;
 import java.io.FileNotFoundException;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 
@@ -49,8 +50,12 @@ public class StreamLocalUriFetcher extends LocalUriFetcher<InputStream> {
     URI_MATCHER.addURI(ContactsContract.AUTHORITY, "phone_lookup/*", ID_LOOKUP_BY_PHONE);
   }
 
+  private final boolean enableCancellation;
+  private volatile boolean isCancelled;
+  private volatile CancellableInputStream cancellableStream;
+
   public StreamLocalUriFetcher(ContentResolver resolver, Uri uri) {
-    super(resolver, uri);
+    this(resolver, uri, /* useMediaStoreApisIfAvailable= */ false, /* enableCancellation= */ false);
   }
 
   /**
@@ -59,7 +64,20 @@ public class StreamLocalUriFetcher extends LocalUriFetcher<InputStream> {
    */
   public StreamLocalUriFetcher(
       ContentResolver resolver, Uri uri, boolean useMediaStoreApisIfAvailable) {
+    this(resolver, uri, useMediaStoreApisIfAvailable, /* enableCancellation= */ false);
+  }
+
+  /**
+   * useMediaStoreApisIfAvailable and enableCancellation are part of experiments and the constructor
+   * can be removed in a future version.
+   */
+  public StreamLocalUriFetcher(
+      ContentResolver resolver,
+      Uri uri,
+      boolean useMediaStoreApisIfAvailable,
+      boolean enableCancellation) {
     super(resolver, uri, useMediaStoreApisIfAvailable);
+    this.enableCancellation = enableCancellation;
   }
 
   @Override
@@ -69,7 +87,71 @@ public class StreamLocalUriFetcher extends LocalUriFetcher<InputStream> {
     if (inputStream == null) {
       throw new FileNotFoundException("InputStream is null for " + uri);
     }
-    return inputStream;
+    if (!enableCancellation) {
+      return inputStream;
+    }
+    CancellableInputStream wrapped = new CancellableInputStream(inputStream);
+    if (isCancelled) {
+      wrapped.cancel();
+    }
+    cancellableStream = wrapped;
+    return wrapped;
+  }
+
+  @Override
+  public void cancel() {
+    if (!enableCancellation) {
+      return;
+    }
+    isCancelled = true;
+    CancellableInputStream local = cancellableStream;
+    if (local != null) {
+      local.cancel();
+    }
+  }
+
+  /** Exception thrown when reading from a cancelled {@link StreamLocalUriFetcher}. */
+  public static final class CancelledIoException extends IOException {
+    public CancelledIoException() {
+      super("Stream load cancelled");
+    }
+  }
+
+  /** {@link FilterInputStream} that aborts reads promptly once {@link #cancel()} is called. */
+  public static final class CancellableInputStream extends FilterInputStream {
+    private volatile boolean cancelled;
+
+    CancellableInputStream(InputStream in) {
+      super(in);
+    }
+
+    void cancel() {
+      cancelled = true;
+    }
+
+    public boolean isCancelled() {
+      return cancelled;
+    }
+
+    public InputStream getWrappedStream() {
+      return in;
+    }
+
+    @Override
+    public int read() throws IOException {
+      if (cancelled) {
+        throw new CancelledIoException();
+      }
+      return super.read();
+    }
+
+    @Override
+    public int read(@NonNull byte[] b, int off, int len) throws IOException {
+      if (cancelled) {
+        throw new CancelledIoException();
+      }
+      return super.read(b, off, len);
+    }
   }
 
   private InputStream loadResourceFromUri(Uri uri, ContentResolver contentResolver)
