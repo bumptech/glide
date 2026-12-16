@@ -110,6 +110,40 @@ public class MemorySizeCalculatorTest {
   }
 
   @Test
+  public void memoryCacheAndBitmapPoolSizeLimit_isMemoryClassBudgetMinusArrayPool() {
+    int memoryClassMb = getLargeEnoughMemoryClass() * 2;
+    Shadows.shadowOf(harness.activityManager).setMemoryClass(memoryClassMb);
+
+    MemorySizeCalculator calculator = harness.getCalculator();
+
+    assertThat(calculator.getMemoryCacheAndBitmapPoolSizeLimit())
+        .isEqualTo(
+            Math.round(memoryClassMb * 1024 * 1024 * harness.sizeMultiplier)
+                - calculator.getArrayPoolSizeInBytes());
+    assertThat(calculator.getMemoryCacheSize() + calculator.getBitmapPoolSize())
+        .isAtMost(calculator.getMemoryCacheAndBitmapPoolSizeLimit());
+    assertThat(calculator.getTargetMemoryCacheAndBitmapPoolSize())
+        .isEqualTo((long) calculator.getMemoryCacheSize() + calculator.getBitmapPoolSize());
+  }
+
+  @Test
+  public void targetMemoryCacheAndBitmapPoolSize_whenClampedByMemoryClass_exceedsLimit() {
+    int memoryClassBytes =
+        Math.round(
+            harness.getScreenSize()
+                * (harness.bitmapPoolScreens + harness.memoryCacheScreens)
+                * harness.sizeMultiplier);
+    Shadows.shadowOf(harness.activityManager).setMemoryClass(memoryClassBytes / (1024 * 1024));
+
+    MemorySizeCalculator calculator = harness.getCalculator();
+
+    assertThat(calculator.getTargetMemoryCacheAndBitmapPoolSize())
+        .isGreaterThan((long) calculator.getMemoryCacheAndBitmapPoolSizeLimit());
+    assertThat(calculator.getTargetMemoryCacheAndBitmapPoolSize())
+        .isGreaterThan((long) calculator.getMemoryCacheSize() + calculator.getBitmapPoolSize());
+  }
+
+  @Test
   public void cumulativePoolAndMemoryCacheSizesAreSmallerOnLowMemoryDevices() {
     LowRamActivityManager activityManager = Shadow.extract(harness.activityManager);
     activityManager.setMemoryClass(getLargeEnoughMemoryClass() / 2);
