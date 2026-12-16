@@ -4,9 +4,9 @@ import com.bumptech.glide.annotation.GlideModule;
 import com.squareup.javapoet.TypeSpec;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.annotation.processing.RoundEnvironment;
 import javax.lang.model.element.Element;
@@ -122,8 +122,8 @@ final class AppModuleProcessor {
   }
 
   private FoundIndexedClassNames getIndexedClassNames(PackageElement glideGenPackage) {
-    Set<String> glideModules = new HashSet<>();
-    Set<String> extensions = new HashSet<>();
+    Set<String> glideModules = new TreeSet<>();
+    Set<String> extensions = new TreeSet<>();
     List<? extends Element> glideGeneratedElements = glideGenPackage.getEnclosedElements();
     for (Element indexer : glideGeneratedElements) {
       Index annotation = indexer.getAnnotation(Index.class);
