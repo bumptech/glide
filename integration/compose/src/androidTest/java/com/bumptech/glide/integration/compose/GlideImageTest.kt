@@ -509,6 +509,93 @@ class GlideImageTest {
         parentJob.cancel()
     }
 
+    @Test
+    fun glidePainter_onForgotten_experimentDisabled_cancelsChildJobs() {
+        initGlideWithClearOnStop(enabled = false)
+        val parentJob = Job()
+        val painter = glideComposeRule.runOnIdle {
+            GlidePainter(
+                Glide.with(context).load(android.R.drawable.star_big_on),
+                ImmediateGlideSize(Size(10, 10)),
+                CoroutineScope(parentJob),
+                TestLifecycleOwner(Lifecycle.State.RESUMED),
+            ).apply { onRemembered() }
+        }
+        glideComposeRule.waitForIdle()
+        val supervisorJob = parentJob.children.single()
+        assertThat(supervisorJob.children.toList()).isNotEmpty()
+
+        glideComposeRule.runOnIdle { painter.onForgotten() }
+        glideComposeRule.waitForIdle()
+
+        assertThat(parentJob.children.toList()).containsExactly(supervisorJob)
+        assertThat(supervisorJob.children.toList()).isEmpty()
+        parentJob.cancel()
+    }
+
+    @Test
+    fun glidePainter_onAbandoned_experimentDisabled_cancelsChildJobs() {
+        initGlideWithClearOnStop(enabled = false)
+        val parentJob = Job()
+        val painter = glideComposeRule.runOnIdle {
+            GlidePainter(
+                Glide.with(context).load(android.R.drawable.star_big_on),
+                ImmediateGlideSize(Size(10, 10)),
+                CoroutineScope(parentJob),
+                TestLifecycleOwner(Lifecycle.State.RESUMED),
+            )
+        }
+        glideComposeRule.waitForIdle()
+        val supervisorJob = parentJob.children.single()
+
+        glideComposeRule.runOnIdle { painter.onAbandoned() }
+        glideComposeRule.waitForIdle()
+
+        assertThat(parentJob.children.toList()).containsExactly(supervisorJob)
+        assertThat(supervisorJob.children.toList()).isEmpty()
+        parentJob.cancel()
+    }
+
+    @Test
+    fun glidePainter_reRememberedAfterForgotten_experimentDisabled_restartsAnimatableLifecycle() {
+        initGlideWithClearOnStop(enabled = false)
+        val parentJob = Job()
+        val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.RESUMED)
+        val animatableDrawable = TestAnimatableDrawable()
+        val painter = glideComposeRule.runOnIdle {
+            GlidePainter(
+                Glide.with(context).load(animatableDrawable),
+                ImmediateGlideSize(Size(10, 10)),
+                CoroutineScope(parentJob),
+                lifecycleOwner,
+            ).apply { onRemembered() }
+        }
+        glideComposeRule.waitForIdle()
+        val supervisorJob = parentJob.children.single()
+        assertThat(animatableDrawable.isRunning).isTrue()
+
+        glideComposeRule.runOnIdle { painter.onForgotten() }
+        glideComposeRule.waitForIdle()
+        assertThat(supervisorJob.children.toList()).isEmpty()
+        assertThat(animatableDrawable.isRunning).isFalse()
+
+        glideComposeRule.runOnIdle { painter.onRemembered() }
+        glideComposeRule.waitForIdle()
+        assertThat(supervisorJob.children.toList()).isNotEmpty()
+        assertThat(animatableDrawable.isRunning).isTrue()
+
+        lifecycleOwner.handleLifecycleEventAndWaitForIdle(Lifecycle.Event.ON_STOP)
+        assertThat(animatableDrawable.isRunning).isFalse()
+
+        lifecycleOwner.handleLifecycleEventAndWaitForIdle(Lifecycle.Event.ON_START)
+        assertThat(animatableDrawable.isRunning).isTrue()
+
+        glideComposeRule.runOnIdle { painter.onForgotten() }
+        glideComposeRule.waitForIdle()
+        assertThat(supervisorJob.children.toList()).isEmpty()
+        parentJob.cancel()
+    }
+
     private fun initGlideWithClearOnStop(enabled: Boolean) {
         Glide.tearDown()
         GlideIdlingResourceInit.initGlide(glideComposeRule) {

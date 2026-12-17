@@ -65,12 +65,6 @@ constructor(
     private var currentJob: Job? = null
     private var animationLifecycleJob: Job? = null
 
-    init {
-        if (!clearOnStop) {
-            scope.launch { collectAnimatableLifecycle() }
-        }
-    }
-
     private suspend fun collectAnimatableLifecycle() {
         // If the Lifecycle state is at least STARTED, start the animation. Otherwise, stop the
         // animation.
@@ -92,7 +86,11 @@ constructor(
         (delegate as? RememberObserver)?.onAbandoned()
         if (clearOnStop) {
             cancelAndClear()
+            return
         }
+        cancelJobs()
+        currentDrawable.value = null
+        delegate = null
     }
 
     override fun onForgotten() {
@@ -101,8 +99,7 @@ constructor(
             cancelAndClear()
             return
         }
-        currentJob?.cancel()
-        currentJob = null
+        cancelJobs()
         currentDrawable.value = null
         delegate = null
     }
@@ -136,8 +133,11 @@ constructor(
             }
             return
         }
-        if (currentJob == null) {
+        if (currentJob?.isActive != true) {
             currentJob = launchRequest()
+        }
+        if (animationLifecycleJob?.isActive != true) {
+            animationLifecycleJob = scope.launch { collectAnimatableLifecycle() }
         }
         // In case the onRemembered is called after the lifecycle onStop, it will start the
         // animation,
@@ -153,11 +153,15 @@ constructor(
 
     private fun cancelAndClear() {
         delegate = null
+        cancelJobs()
+        clearDrawableAndDelegate()
+    }
+
+    private fun cancelJobs() {
         currentJob?.cancel()
         currentJob = null
         animationLifecycleJob?.cancel()
         animationLifecycleJob = null
-        clearDrawableAndDelegate()
     }
 
     @OptIn(ExperimentGlideFlows::class)
