@@ -86,6 +86,7 @@ class GlideSymbolProcessor(private val environment: SymbolProcessorEnvironment) 
                 resolver,
                 appGlideModules.single(),
             )
+            isAppGlideModuleGenerated = true
         }
 
         return invalidSymbols

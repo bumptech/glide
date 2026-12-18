@@ -741,12 +741,14 @@ public class Glide implements ComponentCallbacks2 {
     }
     if (memoryCategoryInBackground != null) {
       Context context = getContext().getApplicationContext();
-      if (!(context instanceof Application) && Log.isLoggable(TAG, Log.WARN)) {
-        Log.w(
-            TAG,
-            "Glide requires an Application Context. You passed: "
-                + context
-                + ". This will disable setting memory category in background.");
+      if (!(context instanceof Application)) {
+        if (Log.isLoggable(TAG, Log.WARN)) {
+          Log.w(
+              TAG,
+              "Glide requires an Application Context. You passed: "
+                  + context
+                  + ". This will disable setting memory category in background.");
+        }
         return;
       }
       ((Application) context).registerActivityLifecycleCallbacks(setMemoryCategoryCallbacks.get());
