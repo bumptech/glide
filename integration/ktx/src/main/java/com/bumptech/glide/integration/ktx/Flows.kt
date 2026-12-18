@@ -281,7 +281,7 @@ private class FlowTarget<ResourceT : Any>(
                 scope.launch {
                     val localResolvedSize = size.asyncSize()
                     val callbacksToNotify: List<SizeReadyCallback>
-                    synchronized(this) {
+                    synchronized(this@FlowTarget) {
                         resolvedSize = localResolvedSize
                         callbacksToNotify = ArrayList(sizeReadyCallbacks)
                         sizeReadyCallbacks.clear()

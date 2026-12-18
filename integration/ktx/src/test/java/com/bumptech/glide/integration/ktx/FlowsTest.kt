@@ -35,19 +35,24 @@ import java.lang.RuntimeException
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.reflect.KClass
 import kotlin.test.assertFailsWith
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.newSingleThreadContext
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -584,6 +589,29 @@ class FlowsTest {
         val requestBuilder = Glide.with(context).load(FakeModel())
 
         assertFailsWith<IllegalArgumentException> { requestBuilder.flow() }
+    }
+
+    @Test
+    fun flow_withAsyncSize_concurrentSizeResolution_completesAllLoads() = runTest {
+        val imageFile = newImageFile()
+        withContext(Dispatchers.Default) {
+            withTimeout(10.seconds) {
+                repeat(50) {
+                    val result =
+                        Glide.with(context)
+                            .load(imageFile)
+                            .skipMemoryCache(true)
+                            .thumbnail(Glide.with(context).load(imageFile).skipMemoryCache(true))
+                            .flow { Size(100, 100) }
+                            .flowOn(Dispatchers.Default)
+                            .firstLoad()
+                            .toList()
+
+                    assertThat(result.last()).isInstanceOf(Resource::class.java)
+                    assertThat(result.last().status).isEqualTo(Status.SUCCEEDED)
+                }
+            }
+        }
     }
 
     private val delayForever: suspend () -> Size = {
