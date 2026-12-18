@@ -264,6 +264,28 @@ public final class GlideExperimentsTest {
   }
 
   @Test
+  public void releaseEngineJobLockBeforeCallbacks_reflectsLastSetValue(
+      @TestParameter boolean isEnabled) {
+    Glide.tearDown();
+    GlideExecutor executor = MockGlideExecutor.newMainThreadExecutor();
+    GlideBuilder builder =
+        new GlideBuilder()
+            .setSourceExecutor(executor)
+            .setDiskCacheExecutor(executor)
+            .setAnimationExecutor(executor)
+            .experimentalSetReleaseEngineJobLockBeforeCallbacks(true)
+            .experimentalSetReleaseEngineJobLockBeforeCallbacks(isEnabled);
+    Glide.init(context, builder);
+
+    assertThat(
+            Glide.get(context)
+                .getGlideContext()
+                .getExperiments()
+                .isEnabled(GlideBuilder.ReleaseEngineJobLockBeforeCallbacks.class))
+        .isEqualTo(isEnabled);
+  }
+
+  @Test
   public void trimMemoryWithoutOsUiHidden_activityStopped_trimsOnlyWhenEnabled(
       @TestParameter boolean isEnabled) {
     Glide.init(context, newTrimMemoryWithoutOsUiHiddenBuilder(isEnabled));

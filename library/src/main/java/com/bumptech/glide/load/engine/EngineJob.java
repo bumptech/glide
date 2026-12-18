@@ -46,6 +46,13 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
   private boolean useUnlimitedSourceGeneratorPool;
   private boolean useAnimationPool;
   private boolean onlyRetrieveFromCache;
+
+  // See GlideBuilder#experimentalSetReleaseEngineJobLockBeforeCallbacks.
+  @SuppressWarnings("WeakerAccess")
+  @Synthetic
+  @GuardedBy("this")
+  boolean releaseLockBeforeCallbacks;
+
   private Resource<?> resource;
 
   @SuppressWarnings("WeakerAccess")
@@ -68,7 +75,10 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
 
   // Checked primarily on the main thread, but also on other threads in reschedule.
   private volatile boolean isCancelled;
-  private boolean isLoadedFromAlternateCacheKey;
+
+  @SuppressWarnings("WeakerAccess")
+  @Synthetic
+  boolean isLoadedFromAlternateCacheKey;
 
   EngineJob(
       GlideExecutor diskCacheExecutor,
@@ -115,12 +125,14 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
       boolean isCacheable,
       boolean useUnlimitedSourceGeneratorPool,
       boolean useAnimationPool,
-      boolean onlyRetrieveFromCache) {
+      boolean onlyRetrieveFromCache,
+      boolean releaseLockBeforeCallbacks) {
     this.key = key;
     this.isCacheable = isCacheable;
     this.useUnlimitedSourceGeneratorPool = useUnlimitedSourceGeneratorPool;
     this.useAnimationPool = useAnimationPool;
     this.onlyRetrieveFromCache = onlyRetrieveFromCache;
+    this.releaseLockBeforeCallbacks = releaseLockBeforeCallbacks;
     return this;
   }
 
@@ -149,13 +161,16 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
 
   @SuppressWarnings("WeakerAccess")
   @Synthetic
-  @GuardedBy("this")
-  void callCallbackOnResourceReady(ResourceCallback cb) {
+  void callCallbackOnResourceReady(
+      ResourceCallback cb,
+      EngineResource<?> resource,
+      DataSource dataSource,
+      boolean isLoadedFromAlternateCacheKey) {
     try {
       // This is overly broad, some Glide code is actually called here, but it's much
       // simpler to encapsulate here than to do so at the actual call point in the
       // Request implementation.
-      cb.onResourceReady(engineResource, dataSource, isLoadedFromAlternateCacheKey);
+      cb.onResourceReady(resource, dataSource, isLoadedFromAlternateCacheKey);
     } catch (Throwable t) {
       throw new CallbackException(t);
     }
@@ -163,8 +178,7 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
 
   @SuppressWarnings("WeakerAccess")
   @Synthetic
-  @GuardedBy("this")
-  void callCallbackOnLoadFailed(ResourceCallback cb) {
+  void callCallbackOnLoadFailed(ResourceCallback cb, GlideException exception) {
     // This is overly broad, some Glide code is actually called here, but it's much
     // simpler to encapsulate here than to do so at the actual call point in the Request
     // implementation.
@@ -396,13 +410,27 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
       // Make sure we always acquire the request lock, then the EngineJob lock to avoid deadlock
       // (b/136032534).
       synchronized (cb.getLock()) {
+        boolean shouldCallCallback;
+        GlideException localException = null;
         synchronized (EngineJob.this) {
-          if (cbs.contains(cb)) {
-            callCallbackOnLoadFailed(cb);
+          if (!releaseLockBeforeCallbacks) {
+            if (cbs.contains(cb)) {
+              callCallbackOnLoadFailed(cb, exception);
+            }
+            decrementPendingCallbacks();
+            return;
           }
-
-          decrementPendingCallbacks();
+          // Release the EngineJob lock before invoking the callback because callbacks may start or
+          // cancel loads through Engine (which locks Engine -> EngineJob).
+          shouldCallCallback = cbs.contains(cb);
+          if (shouldCallCallback) {
+            localException = exception;
+          }
         }
+        if (shouldCallCallback) {
+          callCallbackOnLoadFailed(cb, localException);
+        }
+        decrementPendingCallbacks();
       }
     }
   }
@@ -420,15 +448,39 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
       // Make sure we always acquire the request lock, then the EngineJob lock to avoid deadlock
       // (b/136032534).
       synchronized (cb.getLock()) {
+        boolean shouldCallCallback = false;
+        EngineResource<?> localResource = null;
+        DataSource localDataSource = null;
+        boolean localIsLoadedFromAlternateCacheKey = false;
         synchronized (EngineJob.this) {
+          if (!releaseLockBeforeCallbacks) {
+            if (cbs.contains(cb)) {
+              // Acquire for this particular callback.
+              engineResource.acquire();
+              callCallbackOnResourceReady(
+                  cb, engineResource, dataSource, isLoadedFromAlternateCacheKey);
+              removeCallback(cb);
+            }
+            decrementPendingCallbacks();
+            return;
+          }
+          // Release the EngineJob lock before invoking the callback because callbacks may start or
+          // cancel loads through Engine (which locks Engine -> EngineJob).
           if (cbs.contains(cb)) {
             // Acquire for this particular callback.
             engineResource.acquire();
-            callCallbackOnResourceReady(cb);
-            removeCallback(cb);
+            localResource = engineResource;
+            localDataSource = dataSource;
+            localIsLoadedFromAlternateCacheKey = isLoadedFromAlternateCacheKey;
+            shouldCallCallback = true;
           }
-          decrementPendingCallbacks();
         }
+        if (shouldCallCallback) {
+          callCallbackOnResourceReady(
+              cb, localResource, localDataSource, localIsLoadedFromAlternateCacheKey);
+          removeCallback(cb);
+        }
+        decrementPendingCallbacks();
       }
     }
   }

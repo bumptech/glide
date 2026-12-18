@@ -757,6 +757,26 @@ public final class GlideBuilder {
   }
 
   /**
+   * Set to {@code true} to release the {@code EngineJob} lock before calling request callbacks when
+   * a load finishes or fails, instead of holding it while the callbacks run.
+   *
+   * <p>Callbacks can start or clear other loads, which locks {@code Engine} and then an {@code
+   * EngineJob}. Holding the {@code EngineJob} lock while calling them takes those locks in the
+   * opposite order, which can deadlock when callbacks run on Glide's background threads, for
+   * example with {@link RequestBuilder#submit()} or a direct callback executor. See
+   * https://github.com/bumptech/glide/issues/5617.
+   *
+   * <p>Defaults to {@code false}.
+   *
+   * <p>This is an experimental API that may be removed in the future.
+   */
+  @CanIgnoreReturnValue
+  public GlideBuilder experimentalSetReleaseEngineJobLockBeforeCallbacks(boolean isEnabled) {
+    glideExperimentsBuilder.update(new ReleaseEngineJobLockBeforeCallbacks(), isEnabled);
+    return this;
+  }
+
+  /**
    * Set to {@code true} to clear and pause the full request before the thumbnail request in {@link
    * com.bumptech.glide.request.ThumbnailRequestCoordinator} and deliver any deferred {@link
    * com.bumptech.glide.request.target.Target#onLoadCleared(android.graphics.drawable.Drawable)}
@@ -1007,6 +1027,9 @@ public final class GlideBuilder {
 
   /** See {@link #experimentalSetEnableThumbnailClearAfterPauseFix(boolean)}. */
   public static final class EnableThumbnailClearAfterPauseFix implements Experiment {}
+
+  /** See {@link #experimentalSetReleaseEngineJobLockBeforeCallbacks(boolean)}. */
+  public static final class ReleaseEngineJobLockBeforeCallbacks implements Experiment {}
 
   /** See {@link #experimentalSetClearGlidePainterOnStop(boolean)}. */
   public static final class ClearGlidePainterOnStop implements Experiment {}

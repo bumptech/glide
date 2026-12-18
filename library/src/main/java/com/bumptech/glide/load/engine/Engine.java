@@ -7,6 +7,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.core.util.Pools;
 import com.bumptech.glide.GlideBuilder.EnableActiveResourceReleaseRaceFix;
+import com.bumptech.glide.GlideBuilder.ReleaseEngineJobLockBeforeCallbacks;
 import com.bumptech.glide.GlideContext;
 import com.bumptech.glide.Priority;
 import com.bumptech.glide.load.DataSource;
@@ -86,7 +87,6 @@ public class Engine
   }
 
   @VisibleForTesting
-  @SuppressWarnings("this-escape")
   Engine(
       MemoryCache cache,
       DiskCache.Factory diskCacheFactory,
@@ -284,7 +284,8 @@ public class Engine
             isMemoryCacheable,
             useUnlimitedSourceExecutorPool,
             useAnimationPool,
-            onlyRetrieveFromCache);
+            onlyRetrieveFromCache,
+            glideContext.getExperiments().isEnabled(ReleaseEngineJobLockBeforeCallbacks.class));
 
     DecodeJob<R> decodeJob =
         decodeJobFactory.build(
@@ -329,7 +330,7 @@ public class Engine
         logWithTimeAndKey("Loaded resource from active resources", startTime, key);
       }
       if (Log.isLoggable(GLIDE_MEMORY_TRACKING_TAG, Log.DEBUG)) {
-        logCacheHit("active", key, active);
+        logCacheHit("active", active);
       }
       return active;
     }
@@ -340,7 +341,7 @@ public class Engine
         logWithTimeAndKey("Loaded resource from cache", startTime, key);
       }
       if (Log.isLoggable(GLIDE_MEMORY_TRACKING_TAG, Log.DEBUG)) {
-        logCacheHit("cache", key, cached);
+        logCacheHit("cache", cached);
       }
       return cached;
     }
@@ -356,7 +357,7 @@ public class Engine
    * Logs memory cache hits (from active resources or memory cache). Handles both raw Bitmaps and
    * Bitmaps wrapped inside BitmapDrawable resources.
    */
-  private static void logCacheHit(String source, EngineKey key, EngineResource<?> resource) {
+  private static void logCacheHit(String source, EngineResource<?> resource) {
     if (!Log.isLoggable(GLIDE_MEMORY_TRACKING_TAG, Log.DEBUG)) {
       return;
     }
@@ -666,14 +667,16 @@ public class Engine
         boolean isMemoryCacheable,
         boolean useUnlimitedSourceGeneratorPool,
         boolean useAnimationPool,
-        boolean onlyRetrieveFromCache) {
+        boolean onlyRetrieveFromCache,
+        boolean releaseLockBeforeCallbacks) {
       EngineJob<R> result = Preconditions.checkNotNull((EngineJob<R>) pool.acquire());
       return result.init(
           key,
           isMemoryCacheable,
           useUnlimitedSourceGeneratorPool,
           useAnimationPool,
-          onlyRetrieveFromCache);
+          onlyRetrieveFromCache,
+          releaseLockBeforeCallbacks);
     }
   }
 }

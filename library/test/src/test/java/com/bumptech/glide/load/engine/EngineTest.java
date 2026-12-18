@@ -21,6 +21,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.bumptech.glide.GlideBuilder.EnableActiveResourceReleaseRaceFix;
+import com.bumptech.glide.GlideBuilder.ReleaseEngineJobLockBeforeCallbacks;
 import com.bumptech.glide.GlideContext;
 import com.bumptech.glide.GlideExperimentsTestUtil;
 import com.bumptech.glide.Priority;
@@ -152,6 +153,24 @@ public class EngineTest {
     verify(harness.resource, never()).acquire();
     verify(harness.cb)
         .onResourceReady(eq(harness.resource), eq(DataSource.MEMORY_CACHE), eq(false));
+  }
+
+  @Test
+  public void load_withReleaseEngineJobLockBeforeCallbacks_buildsJobWithExperimentOn() {
+    when(harness.glideContext.getExperiments())
+        .thenReturn(
+            GlideExperimentsTestUtil.withExperiment(new ReleaseEngineJobLockBeforeCallbacks()));
+
+    harness.doLoad();
+
+    verify(harness.engineJobFactory)
+        .build(
+            eq(harness.cacheKey),
+            anyBoolean(),
+            anyBoolean(),
+            anyBoolean(),
+            anyBoolean(),
+            /* releaseLockBeforeCallbacks= */ eq(true));
   }
 
   @Test
@@ -429,7 +448,8 @@ public class EngineTest {
             eq(true) /*isMemoryCacheable*/,
             eq(false) /*useUnlimitedSourceGeneratorPool*/,
             /* useAnimationPool= */ eq(false),
-            /* onlyRetrieveFromCache= */ eq(false));
+            /* onlyRetrieveFromCache= */ eq(false),
+            /* releaseLockBeforeCallbacks= */ eq(false));
   }
 
   @Test
@@ -443,7 +463,8 @@ public class EngineTest {
             eq(true) /*isMemoryCacheable*/,
             eq(true) /*useUnlimitedSourceGeneratorPool*/,
             /* useAnimationPool= */ eq(false),
-            /* onlyRetrieveFromCache= */ eq(false));
+            /* onlyRetrieveFromCache= */ eq(false),
+            /* releaseLockBeforeCallbacks= */ eq(false));
   }
 
   @Test
@@ -722,7 +743,7 @@ public class EngineTest {
 
     Engine.LoadStatus doLoad() {
       when(engineJobFactory.build(
-              eq(cacheKey), anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean()))
+              eq(cacheKey), anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean()))
           .thenReturn((EngineJob<Object>) job);
       when(job.onlyRetrieveFromCache()).thenReturn(onlyRetrieveFromCache);
       return getEngine()

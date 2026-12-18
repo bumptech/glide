@@ -27,7 +27,15 @@ public final class GlideException extends Exception {
   private DataSource dataSource;
   private Class<?> dataClass;
   private String detailMessage;
-  @Nullable private Exception exception;
+
+  /**
+   * The origin of this exception, set by {@link #setOrigin(Exception)}.
+   *
+   * <p>Volatile because one exception is shared by every request on a failed EngineJob, and their
+   * onLoadFailed callbacks can run on different threads at the same time. As before, the last
+   * request to set its origin wins.
+   */
+  @Nullable private volatile Exception exception;
 
   public GlideException(String message) {
     this(message, Collections.<Throwable>emptyList());
@@ -191,7 +199,7 @@ public final class GlideException extends Exception {
     try {
       appendable.append(t.getClass().toString()).append(": ").append(t.getMessage()).append('\n');
     } catch (IOException e1) {
-      throw new RuntimeException(t);
+      throw new IllegalStateException(e1);
     }
   }
 
@@ -202,7 +210,7 @@ public final class GlideException extends Exception {
     try {
       appendCausesWrapped(causes, appendable);
     } catch (IOException e) {
-      throw new RuntimeException(e);
+      throw new IllegalStateException(e);
     }
   }
 
