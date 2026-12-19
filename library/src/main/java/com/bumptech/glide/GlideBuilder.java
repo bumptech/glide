@@ -823,6 +823,26 @@ public final class GlideBuilder {
   }
 
   /**
+   * Set to {@code true} to make the default {@link LruResourceCache} include the allocated byte
+   * size of non-recycled {@link Bitmap} and {@link android.graphics.drawable.BitmapDrawable} models
+   * retained by cache keys when the cached {@link com.bumptech.glide.load.engine.Resource} does not
+   * wrap the same {@link Bitmap} instance.
+   *
+   * <p>Has no effect if a custom {@link MemoryCache} is configured via {@link
+   * #setMemoryCache(MemoryCache)}.
+   *
+   * <p>Defaults to {@code false}.
+   *
+   * <p>This is an experimental API that may be removed in the future.
+   */
+  @NonNull
+  @CanIgnoreReturnValue
+  public GlideBuilder experimentalSetAccountForKeyModelSize(boolean isEnabled) {
+    glideExperimentsBuilder.update(new AccountForKeyModelSize(), isEnabled);
+    return this;
+  }
+
+  /**
    * Set to {@code true} to strip sensitive headers ({@code Authorization}, {@code
    * Proxy-Authorization}, {@code Cookie}, {@code Cookie2}) on cross-origin redirects when {@link
    * com.bumptech.glide.load.data.HttpUrlFetcher} handles redirects manually.
@@ -936,8 +956,12 @@ public final class GlideBuilder {
       arrayPool = new LruArrayPool(memorySizeCalculator.getArrayPoolSizeInBytes());
     }
 
+    GlideExperiments experiments = glideExperimentsBuilder.build();
     if (memoryCache == null) {
-      memoryCache = new LruResourceCache(memorySizeCalculator.getMemoryCacheSize());
+      memoryCache =
+          new LruResourceCache(
+              memorySizeCalculator.getMemoryCacheSize(),
+              experiments.isEnabled(AccountForKeyModelSize.class));
     }
 
     if (diskCacheFactory == null) {
@@ -962,7 +986,6 @@ public final class GlideBuilder {
       defaultRequestListeners = Collections.unmodifiableList(defaultRequestListeners);
     }
 
-    GlideExperiments experiments = glideExperimentsBuilder.build();
     RequestManagerRetriever requestManagerRetriever =
         new RequestManagerRetriever(requestManagerFactory);
 
@@ -1036,6 +1059,9 @@ public final class GlideBuilder {
 
   /** See {@link #experimentalSetUseTypedLoadForInMemoryObjects(boolean)}. */
   public static final class UseTypedLoadForInMemoryObjects implements Experiment {}
+
+  /** See {@link #experimentalSetAccountForKeyModelSize(boolean)}. */
+  public static final class AccountForKeyModelSize implements Experiment {}
 
   /** See {@link #experimentalSetStripSensitiveHeadersOnCrossOriginRedirects(boolean)}. */
   public static final class StripSensitiveHeadersOnCrossOriginRedirects implements Experiment {}
