@@ -36,45 +36,20 @@ public class HttpUrlFetcher implements DataFetcher<InputStream> {
   private final GlideUrl glideUrl;
   private final int timeout;
   private final HttpUrlConnectionFactory connectionFactory;
-  private final boolean stripSensitiveHeadersOnCrossOriginRedirects;
 
   private HttpURLConnection urlConnection;
   private InputStream stream;
   private volatile boolean isCancelled;
 
   public HttpUrlFetcher(GlideUrl glideUrl, int timeout) {
-    this(glideUrl, timeout, /* stripSensitiveHeadersOnCrossOriginRedirects= */ true);
-  }
-
-  /**
-   * stripSensitiveHeadersOnCrossOriginRedirects is part of an experiment and the constructor can be
-   * removed in a future version.
-   */
-  public HttpUrlFetcher(
-      GlideUrl glideUrl, int timeout, boolean stripSensitiveHeadersOnCrossOriginRedirects) {
-    this(
-        glideUrl, timeout, DEFAULT_CONNECTION_FACTORY, stripSensitiveHeadersOnCrossOriginRedirects);
+    this(glideUrl, timeout, DEFAULT_CONNECTION_FACTORY);
   }
 
   @VisibleForTesting
   HttpUrlFetcher(GlideUrl glideUrl, int timeout, HttpUrlConnectionFactory connectionFactory) {
-    this(
-        glideUrl,
-        timeout,
-        connectionFactory,
-        /* stripSensitiveHeadersOnCrossOriginRedirects= */ true);
-  }
-
-  @VisibleForTesting
-  HttpUrlFetcher(
-      GlideUrl glideUrl,
-      int timeout,
-      HttpUrlConnectionFactory connectionFactory,
-      boolean stripSensitiveHeadersOnCrossOriginRedirects) {
     this.glideUrl = glideUrl;
     this.timeout = timeout;
     this.connectionFactory = connectionFactory;
-    this.stripSensitiveHeadersOnCrossOriginRedirects = stripSensitiveHeadersOnCrossOriginRedirects;
   }
 
   @Override
@@ -146,11 +121,8 @@ public class HttpUrlFetcher implements DataFetcher<InputStream> {
       // Closing the stream specifically is required to avoid leaking ResponseBodys in addition
       // to disconnecting the url connection below. See #2352.
       cleanup();
-      Map<String, String> redirectHeaders =
-          stripSensitiveHeadersOnCrossOriginRedirects
-              ? getRedirectHeaders(url, redirectUrl, headers)
-              : headers;
-      return loadDataWithRedirects(redirectUrl, redirects + 1, url, redirectHeaders);
+      return loadDataWithRedirects(
+          redirectUrl, redirects + 1, url, getRedirectHeaders(url, redirectUrl, headers));
     } else if (statusCode == INVALID_STATUS_CODE) {
       throw new HttpException(statusCode);
     } else {
