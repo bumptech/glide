@@ -12,6 +12,16 @@ public interface MemoryCache {
     void onResourceRemoved(@NonNull Resource<?> removed);
   }
 
+  /**
+   * Optional interface implemented by {@link Key}s that retain a reference to the original request
+   * model so caches can account for memory retained by the key.
+   */
+  interface KeyWithModel {
+    /** Returns the retained request model, or {@code null} if none is retained. */
+    @Nullable
+    Object getModel();
+  }
+
   /** Returns the sum of the sizes of all the contents of the cache in bytes. */
   long getCurrentSize();
 

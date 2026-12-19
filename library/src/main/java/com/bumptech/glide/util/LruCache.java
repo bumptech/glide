@@ -57,6 +57,21 @@ public class LruCache<T, Y> {
     return 1;
   }
 
+  /**
+   * Returns the size of a given entry, defaulting to {@link #getSize(Object)}. The units must match
+   * those used in the size passed in to the constructor. Subclasses can override this method to
+   * include memory retained by {@code key}.
+   *
+   * <p>The returned size is acquired in {@link #put(Object, Object)} and stored with the entry
+   * until it is evicted, replaced, or removed.
+   *
+   * @param key The key associated with the item.
+   * @param item The item to get the size of.
+   */
+  protected int getSize(@NonNull T key, @Nullable Y item) {
+    return getSize(item);
+  }
+
   /** Returns the number of entries stored in cache. */
   protected synchronized int getCount() {
     return cache.size();
@@ -110,10 +125,10 @@ public class LruCache<T, Y> {
    * the cache and instead {@link #onItemEvicted(Object, Object)} will be called synchronously with
    * the given key and item.
    *
-   * <p>The size of the item is determined by the {@link #getSize(Object)} method. To avoid errors
-   * where {@link #getSize(Object)} returns different values for the same object when called at
-   * different times, the size value is acquired in {@code put} and retained until the item is
-   * evicted, replaced or removed.
+   * <p>The size of the entry is determined by the {@link #getSize(Object, Object)} method (which
+   * defaults to {@link #getSize(Object)}). To avoid errors where {@link #getSize(Object, Object)}
+   * returns different values for the same entry when called at different times, the size value is
+   * acquired in {@code put} and retained until the item is evicted, replaced or removed.
    *
    * <p>If {@code item} is null the behavior here is a little odd. For the most part it's similar to
    * simply calling {@link #remove(Object)} with the given key. The difference is that calling this
@@ -128,7 +143,7 @@ public class LruCache<T, Y> {
    */
   @Nullable
   public synchronized Y put(@NonNull T key, @Nullable Y item) {
-    final int itemSize = getSize(item);
+    final int itemSize = getSize(key, item);
     if (itemSize >= maxSize) {
       onItemEvicted(key, item);
       return null;

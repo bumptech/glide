@@ -4,12 +4,13 @@ import androidx.annotation.NonNull;
 import com.bumptech.glide.load.Key;
 import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.Transformation;
+import com.bumptech.glide.load.engine.cache.MemoryCache;
 import com.bumptech.glide.util.Preconditions;
 import java.security.MessageDigest;
 import java.util.Map;
 
 /** An in memory only cache key used to multiplex loads. */
-class EngineKey implements Key {
+class EngineKey implements Key, MemoryCache.KeyWithModel {
   private final Object model;
   private final Key signature;
   private final int width;
@@ -39,6 +40,12 @@ class EngineKey implements Key {
         Preconditions.checkNotNull(transcodeClass, "Transcode class must not be null");
     this.transformations = Preconditions.checkNotNull(transformations);
     this.options = Preconditions.checkNotNull(options);
+  }
+
+  @NonNull
+  @Override
+  public Object getModel() {
+    return model;
   }
 
   @Override
