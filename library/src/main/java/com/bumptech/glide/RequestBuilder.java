@@ -85,7 +85,12 @@ public class RequestBuilder<TranscodeType> extends BaseRequestOptions<RequestBui
 
   // We only override the method to change the return type, not the functionality.
   @SuppressLint("CheckResult")
-  @SuppressWarnings({"PMD.ConstructorCallsOverridableMethod", "this-escape"})
+  @SuppressWarnings({
+    "PMD.ConstructorCallsOverridableMethod",
+    // Required by JDK 21+ -Xlint:all builds because apply() is overridable.
+    "this-escape",
+    "UnnecessaryJavacSuppressWarnings"
+  })
   protected RequestBuilder(
       @NonNull Glide glide,
       RequestManager requestManager,
@@ -118,7 +123,12 @@ public class RequestBuilder<TranscodeType> extends BaseRequestOptions<RequestBui
   }
 
   @SuppressLint("CheckResult")
-  @SuppressWarnings({"PMD.ConstructorCallsOverridableMethod", "this-escape"})
+  @SuppressWarnings({
+    "PMD.ConstructorCallsOverridableMethod",
+    // Required by JDK 21+ -Xlint:all builds because apply() is overridable.
+    "this-escape",
+    "UnnecessaryJavacSuppressWarnings"
+  })
   protected RequestBuilder(Class<TranscodeType> transcodeClass, RequestBuilder<?> other) {
     this(other.glide, other.requestManager, transcodeClass, other.context);
     model = other.model;
@@ -400,7 +410,13 @@ public class RequestBuilder<TranscodeType> extends BaseRequestOptions<RequestBui
    * @see #thumbnail(RequestBuilder)
    * @return This request builder.
    */
-  @SuppressWarnings({"CheckResult", "unchecked"})
+  @SuppressWarnings({
+    "CheckResult",
+    // Required by -Xlint:unchecked because this non-final generic varargs method cannot use
+    // @SafeVarargs.
+    "unchecked",
+    "UnnecessaryJavacSuppressWarnings"
+  })
   @NonNull
   @CheckResult
   public RequestBuilder<TranscodeType> thumbnail(

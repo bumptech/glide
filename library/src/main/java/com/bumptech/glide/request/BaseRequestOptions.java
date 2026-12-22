@@ -920,7 +920,13 @@ public abstract class BaseRequestOptions<T extends BaseRequestOptions<T>> implem
    * @see #optionalTransform(Class, Transformation)
    */
   // Guaranteed to modify the current object by the isAutoCloneEnabledCheck.
-  @SuppressWarnings({"unchecked", "CheckResult"})
+  @SuppressWarnings({
+    // Required by -Xlint:unchecked because this non-final generic varargs method cannot use
+    // @SafeVarargs.
+    "unchecked",
+    "CheckResult",
+    "UnnecessaryJavacSuppressWarnings"
+  })
   @NonNull
   @CheckResult
   public T transform(@NonNull Transformation<Bitmap>... transformations) {
@@ -947,7 +953,13 @@ public abstract class BaseRequestOptions<T extends BaseRequestOptions<T>> implem
    * @see #optionalTransform(Class, Transformation)
    */
   // Guaranteed to modify the current object by the isAutoCloneEnabledCheck.
-  @SuppressWarnings({"unchecked", "CheckResult"})
+  @SuppressWarnings({
+    // Required by -Xlint:unchecked because this non-final generic varargs method cannot use
+    // @SafeVarargs.
+    "unchecked",
+    "CheckResult",
+    "UnnecessaryJavacSuppressWarnings"
+  })
   @NonNull
   @CheckResult
   @Deprecated
