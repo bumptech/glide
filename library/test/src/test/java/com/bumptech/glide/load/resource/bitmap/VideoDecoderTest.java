@@ -82,6 +82,20 @@ public class VideoDecoderTest {
 
   @Test
   @Config(sdk = ROBOLECTRIC_SDK)
+  public void decode_clearsHasAlphaOnSoftwareArgb8888Frame() throws IOException {
+    Bitmap expected = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888);
+    assertThat(expected.hasAlpha()).isTrue();
+    when(retriever.getFrameAtTime(VideoDecoder.DEFAULT_FRAME, VideoDecoder.DEFAULT_FRAME_OPTION))
+        .thenReturn(expected);
+
+    Resource<Bitmap> result =
+        Preconditions.checkNotNull(decoder.decode(resource, 100, 100, options));
+
+    assertThat(result.get().hasAlpha()).isFalse();
+  }
+
+  @Test
+  @Config(sdk = ROBOLECTRIC_SDK)
   public void releasesMediaMetadataRetriever() {
     assertThrows(
         RuntimeException.class,
