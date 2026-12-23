@@ -817,7 +817,8 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder experimentalSetUseTypedLoadForInMemoryObjects(boolean isEnabled) {
-    glideExperimentsBuilder.update(new UseTypedLoadForInMemoryObjects(), isEnabled);
+    glideExperimentsBuilder.update(
+        new GlideExperiments.UseTypedLoadForInMemoryObjects(), isEnabled);
     return this;
   }
 
@@ -1016,9 +1017,6 @@ public final class GlideBuilder {
 
   /** See {@link #experimentalSetClearGlidePainterOnStop(boolean)}. */
   public static final class ClearGlidePainterOnStop implements Experiment {}
-
-  /** See {@link #experimentalSetUseTypedLoadForInMemoryObjects(boolean)}. */
-  public static final class UseTypedLoadForInMemoryObjects implements Experiment {}
 
   /** See {@link #experimentalSetPeekResourceForDecoding(boolean)}. */
   public static final class PeekResourceForDecoding implements Experiment {}
