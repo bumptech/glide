@@ -257,8 +257,8 @@ public final class DrawableTransformationPeekTest {
         Collections.emptyList(),
         mock(Engine.class),
         peekEnabled
-            ? GlideExperimentsTestUtil.withExperiment(new PeekResourceForDecoding())
-            : GlideExperimentsTestUtil.empty(),
+            ? GlideExperimentsTestUtil.withExperiment(context, new PeekResourceForDecoding())
+            : GlideExperimentsTestUtil.empty(context),
         Log.DEBUG);
   }
 

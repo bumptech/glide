@@ -188,7 +188,9 @@ public class SingleRequestTest {
         .thenReturn(true);
     if (enableFix) {
       builder.setExperiments(
-          GlideExperimentsTestUtil.withExperiment(new EnableThumbnailClearAfterPauseFix()));
+          GlideExperimentsTestUtil.withExperiment(
+              ApplicationProvider.getApplicationContext(),
+              new EnableThumbnailClearAfterPauseFix()));
     }
     SingleRequest<List> request = builder.build();
 
@@ -1090,7 +1092,9 @@ public class SingleRequestTest {
     private int overrideWidth = -1;
     private int overrideHeight = -1;
     private List<?> result = new ArrayList<>();
-    private GlideContext glideContext = newGlideContext(GlideExperimentsTestUtil.empty());
+    private GlideContext glideContext =
+        newGlideContext(
+            GlideExperimentsTestUtil.empty(ApplicationProvider.getApplicationContext()));
     private final Key signature = new ObjectKey(12345);
     private Priority priority = Priority.HIGH;
     private boolean useUnlimitedSourceGeneratorsPool = false;

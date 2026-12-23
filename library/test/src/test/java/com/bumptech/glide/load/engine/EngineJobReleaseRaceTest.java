@@ -49,9 +49,6 @@ public class EngineJobReleaseRaceTest {
   private static final long TIMEOUT_SECONDS = 10;
   private static final Object MODEL = "model";
   private static final int SIZE = 100;
-  private static final GlideExperiments WITH_FIX =
-      GlideExperimentsTestUtil.withExperiment(new EnableActiveResourceReleaseRaceFix());
-  private static final GlideExperiments WITHOUT_FIX = GlideExperimentsTestUtil.empty();
 
   private final Map<Class<?>, Transformation<?>> transformations = new HashMap<>();
   private final Options options = new Options();
@@ -104,7 +101,11 @@ public class EngineJobReleaseRaceTest {
   @Test
   public void loadWhileLastHoldIsReleasedOnAnotherThread_withFix_evictionDoesNotThrow()
       throws Exception {
-    RecordingCallback request = loadWhileLastHoldIsReleasedOnAnotherThread(WITH_FIX);
+    RecordingCallback request =
+        loadWhileLastHoldIsReleasedOnAnotherThread(
+            GlideExperimentsTestUtil.withExperiment(
+                ApplicationProvider.getApplicationContext(),
+                new EnableActiveResourceReleaseRaceFix()));
 
     assertThat(request.resource).isNull();
     assertThat(jobService.hasQueuedTasks()).isTrue();
@@ -116,7 +117,9 @@ public class EngineJobReleaseRaceTest {
   @Test
   public void loadWhileLastHoldIsReleasedOnAnotherThread_withoutFix_evictionThrows()
       throws Exception {
-    RecordingCallback request = loadWhileLastHoldIsReleasedOnAnotherThread(WITHOUT_FIX);
+    RecordingCallback request =
+        loadWhileLastHoldIsReleasedOnAnotherThread(
+            GlideExperimentsTestUtil.empty(ApplicationProvider.getApplicationContext()));
 
     assertThat(request.resource).isSameInstanceAs(memoryCache.get(key));
     memoryCache.clearMemory();

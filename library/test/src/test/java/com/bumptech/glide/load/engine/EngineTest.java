@@ -20,6 +20,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import androidx.test.core.app.ApplicationProvider;
 import com.bumptech.glide.GlideBuilder.EnableActiveResourceReleaseRaceFix;
 import com.bumptech.glide.GlideBuilder.ReleaseEngineJobLockBeforeCallbacks;
 import com.bumptech.glide.GlideContext;
@@ -143,7 +144,9 @@ public class EngineTest {
   public void load_withReleaseRaceFix_acquiresActiveResourceIfInUse() {
     when(harness.glideContext.getExperiments())
         .thenReturn(
-            GlideExperimentsTestUtil.withExperiment(new EnableActiveResourceReleaseRaceFix()));
+            GlideExperimentsTestUtil.withExperiment(
+                ApplicationProvider.getApplicationContext(),
+                new EnableActiveResourceReleaseRaceFix()));
     when(harness.resource.acquireIfInUse()).thenReturn(true);
     harness.activeResources.activate(harness.cacheKey, harness.resource);
 
@@ -159,7 +162,9 @@ public class EngineTest {
   public void load_withReleaseEngineJobLockBeforeCallbacks_buildsJobWithExperimentOn() {
     when(harness.glideContext.getExperiments())
         .thenReturn(
-            GlideExperimentsTestUtil.withExperiment(new ReleaseEngineJobLockBeforeCallbacks()));
+            GlideExperimentsTestUtil.withExperiment(
+                ApplicationProvider.getApplicationContext(),
+                new ReleaseEngineJobLockBeforeCallbacks()));
 
     harness.doLoad();
 
@@ -732,7 +737,8 @@ public class EngineTest {
               eq(options)))
           .thenReturn(cacheKey);
       when(resource.getResource()).thenReturn(mock(Resource.class));
-      when(glideContext.getExperiments()).thenReturn(GlideExperimentsTestUtil.empty());
+      when(glideContext.getExperiments())
+          .thenReturn(GlideExperimentsTestUtil.empty(ApplicationProvider.getApplicationContext()));
 
       job = mock(EngineJob.class);
     }

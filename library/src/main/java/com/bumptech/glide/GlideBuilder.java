@@ -945,7 +945,7 @@ public final class GlideBuilder {
       defaultRequestListeners = Collections.unmodifiableList(defaultRequestListeners);
     }
 
-    GlideExperiments experiments = glideExperimentsBuilder.build();
+    GlideExperiments experiments = glideExperimentsBuilder.build(context);
     RequestManagerRetriever requestManagerRetriever =
         new RequestManagerRetriever(requestManagerFactory);
 

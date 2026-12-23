@@ -1,6 +1,8 @@
 package com.bumptech.glide;
 
+import android.content.Context;
 import androidx.annotation.Nullable;
+import com.bumptech.glide.util.Preconditions;
 import com.bumptech.glide.util.Synthetic;
 import java.util.Collections;
 import java.util.HashMap;
@@ -18,10 +20,16 @@ public class GlideExperiments {
 
   private final Map<Class<?>, Experiment> experiments;
 
+  // Read when evaluating external flag defaults.
+  @SuppressWarnings("PMD.UnusedPrivateField")
+  private final Context context;
+
   @Synthetic
-  GlideExperiments(Builder builder) {
+  GlideExperiments(Builder builder, Context context) {
     this.experiments =
         Collections.unmodifiableMap(new HashMap<Class<?>, Experiment>(builder.experiments));
+    Context appContext = Preconditions.checkNotNull(context).getApplicationContext();
+    this.context = appContext != null ? appContext : context;
   }
 
   @SuppressWarnings("unchecked")
@@ -59,8 +67,8 @@ public class GlideExperiments {
       return this;
     }
 
-    GlideExperiments build() {
-      return new GlideExperiments(this);
+    GlideExperiments build(Context context) {
+      return new GlideExperiments(this, context);
     }
   }
 }
