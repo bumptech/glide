@@ -552,7 +552,7 @@ public class RequestBuilder<TranscodeType> extends BaseRequestOptions<RequestBui
   public RequestBuilder<TranscodeType> load(@Nullable Object model) {
     if (glideContext
         .getExperiments()
-        .isEnabled(GlideExperiments.UseTypedLoadForInMemoryObjects.class)) {
+        .isEnabled(GlideBuilder.UseTypedLoadForInMemoryObjects.class)) {
       if (model instanceof Bitmap) {
         return load((Bitmap) model);
       }

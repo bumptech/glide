@@ -2,12 +2,11 @@ package com.bumptech.glide;
 
 import android.content.Context;
 import androidx.annotation.Nullable;
+import com.bumptech.glide.util.Preconditions;
 import com.bumptech.glide.util.Synthetic;
-import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Objects;
 
 /**
  * Keeps track of a set of Experimental features that may be enabled in Glide, simplifying the
@@ -29,7 +28,7 @@ public class GlideExperiments {
   GlideExperiments(Builder builder, Context context) {
     this.experiments =
         Collections.unmodifiableMap(new HashMap<Class<?>, Experiment>(builder.experiments));
-    Context appContext = Objects.requireNonNull(context).getApplicationContext();
+    Context appContext = Preconditions.checkNotNull(context).getApplicationContext();
     this.context = appContext != null ? appContext : context;
   }
 
@@ -54,7 +53,6 @@ public class GlideExperiments {
   static final class Builder {
     private final Map<Class<?>, Experiment> experiments = new HashMap<>();
 
-    @CanIgnoreReturnValue
     Builder update(Experiment experiment, boolean isEnabled) {
       if (isEnabled) {
         add(experiment);
@@ -64,7 +62,6 @@ public class GlideExperiments {
       return this;
     }
 
-    @CanIgnoreReturnValue
     Builder add(Experiment experiment) {
       experiments.put(experiment.getClass(), experiment);
       return this;
@@ -74,7 +71,4 @@ public class GlideExperiments {
       return new GlideExperiments(this, context);
     }
   }
-
-  /** See {@link GlideBuilder#experimentalSetUseTypedLoadForInMemoryObjects(boolean)}. */
-  public static final class UseTypedLoadForInMemoryObjects implements Experiment {}
 }
