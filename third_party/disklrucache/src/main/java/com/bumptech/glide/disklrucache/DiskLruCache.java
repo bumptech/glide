@@ -99,45 +99,45 @@ public final class DiskLruCache implements Closeable {
   private static final String REMOVE = "REMOVE";
   private static final String READ = "READ";
 
-    /*
-     * This cache uses a journal file named "journal". A typical journal file
-     * looks like this:
-     *     libcore.io.DiskLruCache
-     *     1
-     *     100
-     *     1
-     *
-     *     CLEAN 3400330d1dfc7f3f7f4b8d4d803dfcf6 832
-     *     DIRTY 335c4c6028171cfddfbaae1a9c313c52
-     *     CLEAN 335c4c6028171cfddfbaae1a9c313c52 3934
-     *     REMOVE 335c4c6028171cfddfbaae1a9c313c52
-     *     DIRTY 1ab96a171faeeee38496d8b330771a7a
-     *     CLEAN 1ab96a171faeeee38496d8b330771a7a 1600
-     *     READ 335c4c6028171cfddfbaae1a9c313c52
-     *     READ 3400330d1dfc7f3f7f4b8d4d803dfcf6
-     *
-     * The first five lines of the journal form its header. They are the
-     * constant string "libcore.io.DiskLruCache", the disk cache's version,
-     * the application's version, the value count (always 1), and a blank line.
-     *
-     * Each of the subsequent lines in the file is a record of the state of a
-     * cache entry. Each line contains space-separated values: a state, a key,
-     * and optional state-specific values.
-     *   o DIRTY lines track that an entry is actively being created or updated.
-     *     Every successful DIRTY action should be followed by a CLEAN or REMOVE
-     *     action. DIRTY lines without a matching CLEAN or REMOVE indicate that
-     *     temporary files may need to be deleted.
-     *   o CLEAN lines track a cache entry that has been successfully published
-     *     and may be read. A publish line is followed by the length of its
-     *     value.
-     *   o READ lines track accesses for LRU.
-     *   o REMOVE lines track entries that have been deleted.
-     *
-     * The journal file is appended to as cache operations occur. The journal may
-     * occasionally be compacted by dropping redundant lines. A temporary file named
-     * "journal.tmp" will be used during compaction; that file should be deleted if
-     * it exists when the cache is opened.
-     */
+  /*
+   * This cache uses a journal file named "journal". A typical journal file
+   * looks like this:
+   *     libcore.io.DiskLruCache
+   *     1
+   *     100
+   *     1
+   *
+   *     CLEAN 3400330d1dfc7f3f7f4b8d4d803dfcf6 832
+   *     DIRTY 335c4c6028171cfddfbaae1a9c313c52
+   *     CLEAN 335c4c6028171cfddfbaae1a9c313c52 3934
+   *     REMOVE 335c4c6028171cfddfbaae1a9c313c52
+   *     DIRTY 1ab96a171faeeee38496d8b330771a7a
+   *     CLEAN 1ab96a171faeeee38496d8b330771a7a 1600
+   *     READ 335c4c6028171cfddfbaae1a9c313c52
+   *     READ 3400330d1dfc7f3f7f4b8d4d803dfcf6
+   *
+   * The first five lines of the journal form its header. They are the
+   * constant string "libcore.io.DiskLruCache", the disk cache's version,
+   * the application's version, the value count (always 1), and a blank line.
+   *
+   * Each of the subsequent lines in the file is a record of the state of a
+   * cache entry. Each line contains space-separated values: a state, a key,
+   * and optional state-specific values.
+   *   o DIRTY lines track that an entry is actively being created or updated.
+   *     Every successful DIRTY action should be followed by a CLEAN or REMOVE
+   *     action. DIRTY lines without a matching CLEAN or REMOVE indicate that
+   *     temporary files may need to be deleted.
+   *   o CLEAN lines track a cache entry that has been successfully published
+   *     and may be read. A publish line is followed by the length of its
+   *     value.
+   *   o READ lines track accesses for LRU.
+   *   o REMOVE lines track entries that have been deleted.
+   *
+   * The journal file is appended to as cache operations occur. The journal may
+   * occasionally be compacted by dropping redundant lines. A temporary file named
+   * "journal.tmp" will be used during compaction; that file should be deleted if
+   * it exists when the cache is opened.
+   */
 
   private final File directory;
   private final File journalFile;
@@ -147,8 +147,8 @@ public final class DiskLruCache implements Closeable {
   private long maxSize;
   private long size = 0;
   private Writer journalWriter;
-  private final LinkedHashMap<String, Entry> lruEntries =
-      new LinkedHashMap<String, Entry>(0, 0.75f, true);
+  private final LinkedHashMap<String, Entry> lruEntries;
+  private final CompactHexLruIndex compactEntries;
   private int redundantOpCount;
 
   /**
@@ -178,13 +178,20 @@ public final class DiskLruCache implements Closeable {
     }
   };
 
-  private DiskLruCache(File directory, int appVersion, long maxSize) {
+  private DiskLruCache(File directory, int appVersion, long maxSize, boolean useCompactIndex) {
     this.directory = directory;
     this.appVersion = appVersion;
     this.journalFile = new File(directory, JOURNAL_FILE);
     this.journalFileTmp = new File(directory, JOURNAL_FILE_TEMP);
     this.journalFileBackup = new File(directory, JOURNAL_FILE_BACKUP);
     this.maxSize = maxSize;
+    if (useCompactIndex) {
+      this.compactEntries = new CompactHexLruIndex();
+      this.lruEntries = null;
+    } else {
+      this.compactEntries = null;
+      this.lruEntries = new LinkedHashMap<>(0, 0.75f, true);
+    }
   }
 
   /**
@@ -197,6 +204,21 @@ public final class DiskLruCache implements Closeable {
    */
   public static DiskLruCache open(File directory, int appVersion, long maxSize)
       throws IOException {
+    return open(directory, appVersion, maxSize, false);
+  }
+
+  /**
+   * Opens the cache in {@code directory}, creating a cache if none exists there.
+   *
+   * @param directory a writable directory
+   * @param appVersion the application's current version code
+   * @param maxSize the maximum number of bytes this cache should use to store
+   * @param useCompactIndex whether to store 64-character lowercase hexadecimal keys in a compact
+   *     primitive-array index instead of {@link LinkedHashMap}
+   * @throws IOException if reading or writing the cache directory fails
+   */
+  public static DiskLruCache open(
+      File directory, int appVersion, long maxSize, boolean useCompactIndex) throws IOException {
     if (maxSize <= 0) {
       throw new IllegalArgumentException("maxSize <= 0");
     }
@@ -214,7 +236,7 @@ public final class DiskLruCache implements Closeable {
     }
 
     // Prefer to pick up where we left off.
-    DiskLruCache cache = new DiskLruCache(directory, appVersion, maxSize);
+    DiskLruCache cache = new DiskLruCache(directory, appVersion, maxSize, useCompactIndex);
     if (cache.journalFile.exists()) {
       try {
         cache.readJournal();
@@ -233,9 +255,14 @@ public final class DiskLruCache implements Closeable {
 
     // Create a new empty cache.
     directory.mkdirs();
-    cache = new DiskLruCache(directory, appVersion, maxSize);
+    cache = new DiskLruCache(directory, appVersion, maxSize, useCompactIndex);
     cache.rebuildJournal();
     return cache;
+  }
+
+  /** Returns whether this cache uses the compact primitive-array key index. */
+  public boolean isCompactIndexEnabled() {
+    return compactEntries != null;
   }
 
   private void readJournal() throws IOException {
@@ -264,7 +291,7 @@ public final class DiskLruCache implements Closeable {
           break;
         }
       }
-      redundantOpCount = lineCount - lruEntries.size();
+      redundantOpCount = lineCount - entryCount();
 
       // If we ended on a truncated line, rebuild the journal before appending to it.
       if (reader.hasUnterminatedLine()) {
@@ -286,6 +313,11 @@ public final class DiskLruCache implements Closeable {
 
     int keyBegin = firstSpace + 1;
     int secondSpace = line.indexOf(' ', keyBegin);
+    if (compactEntries != null) {
+      readCompactJournalLine(line, firstSpace, keyBegin, secondSpace);
+      return;
+    }
+
     final String key;
     if (secondSpace == -1) {
       key = line.substring(keyBegin);
@@ -317,12 +349,77 @@ public final class DiskLruCache implements Closeable {
     }
   }
 
+  private void readCompactJournalLine(String line, int firstSpace, int keyBegin, int secondSpace)
+      throws IOException {
+    int keyEnd = secondSpace == -1 ? line.length() : secondSpace;
+    if (secondSpace == -1 && firstSpace == REMOVE.length() && line.startsWith(REMOVE)) {
+      compactEntries.removeRange(line, keyBegin, keyEnd);
+      return;
+    }
+
+    int slot = compactEntries.getOrCreateRange(line, keyBegin, keyEnd);
+    if (secondSpace != -1 && firstSpace == CLEAN.length() && line.startsWith(CLEAN)) {
+      compactEntries.setReadable(slot, true);
+      compactEntries.setEditor(slot, null);
+      compactEntries.setLength(slot, parseLength(line, secondSpace + 1));
+    } else if (secondSpace == -1 && firstSpace == DIRTY.length() && line.startsWith(DIRTY)) {
+      compactEntries.setEditor(slot, new Editor(slot, compactEntries.getKey(slot)));
+    } else if (secondSpace == -1 && firstSpace == READ.length() && line.startsWith(READ)) {
+      // This work was already done by calling compactEntries.getOrCreateRange().
+    } else {
+      throw new IOException("unexpected journal line: " + line);
+    }
+  }
+
+  private static long parseLength(String line, int beginIndex) throws IOException {
+    int end = line.length();
+    int len = end - beginIndex;
+    if (len > 0 && len <= 18) {
+      long val = 0L;
+      boolean allDigits = true;
+      for (int i = beginIndex; i < end; i++) {
+        char c = line.charAt(i);
+        if (c < '0' || c > '9') {
+          allDigits = false;
+          break;
+        }
+        val = val * 10L + (c - '0');
+      }
+      if (allDigits) {
+        return val;
+      }
+    }
+    String raw = line.substring(beginIndex);
+    try {
+      return Long.parseLong(raw);
+    } catch (NumberFormatException e) {
+      throw new IOException("unexpected journal line: " + raw, e);
+    }
+  }
+
   /**
    * Computes the initial size and collects garbage as a part of opening the
    * cache. Dirty entries are assumed to be inconsistent and will be deleted.
    */
   private void processJournal() throws IOException {
     deleteIfExists(journalFileTmp);
+    if (compactEntries != null) {
+      int slot = compactEntries.headSlot();
+      while (slot != CompactHexLruIndex.NO_SLOT) {
+        int nextSlot = compactEntries.nextSlot(slot);
+        if (compactEntries.getEditor(slot) == null) {
+          size += compactEntries.getLength(slot);
+        } else {
+          compactEntries.setEditor(slot, null);
+          String key = compactEntries.getKey(slot);
+          deleteIfExists(getCleanFile(key));
+          deleteIfExists(getDirtyFile(key));
+          compactEntries.removeSlot(slot);
+        }
+        slot = nextSlot;
+      }
+      return;
+    }
     for (Iterator<Entry> i = lruEntries.values().iterator(); i.hasNext(); ) {
       Entry entry = i.next();
       if (entry.currentEditor == null) {
@@ -358,11 +455,32 @@ public final class DiskLruCache implements Closeable {
       writer.write("\n");
       writer.write("\n");
 
-      for (Entry entry : lruEntries.values()) {
-        if (entry.currentEditor != null) {
-          writer.write(DIRTY + ' ' + entry.key + '\n');
-        } else {
-          writer.write(CLEAN + ' ' + entry.key + ' ' + entry.length + '\n');
+      if (compactEntries != null) {
+        char[] hexBuf = new char[CompactHexLruIndex.HEX_KEY_LENGTH];
+        for (int slot = compactEntries.headSlot();
+            slot != CompactHexLruIndex.NO_SLOT;
+            slot = compactEntries.nextSlot(slot)) {
+          if (compactEntries.getEditor(slot) != null) {
+            writer.write(DIRTY);
+            writer.write(' ');
+            compactEntries.writeKey(writer, slot, hexBuf);
+            writer.write('\n');
+          } else {
+            writer.write(CLEAN);
+            writer.write(' ');
+            compactEntries.writeKey(writer, slot, hexBuf);
+            writer.write(' ');
+            writer.write(Long.toString(compactEntries.getLength(slot)));
+            writer.write('\n');
+          }
+        }
+      } else {
+        for (Entry entry : lruEntries.values()) {
+          if (entry.currentEditor != null) {
+            writer.write(DIRTY + ' ' + entry.key + '\n');
+          } else {
+            writer.write(CLEAN + ' ' + entry.key + ' ' + entry.length + '\n');
+          }
         }
       }
     } finally {
@@ -401,16 +519,27 @@ public final class DiskLruCache implements Closeable {
    */
   public synchronized Value get(String key) throws IOException {
     checkNotClosed();
-    Entry entry = lruEntries.get(key);
-    if (entry == null) {
-      return null;
+    final long sequenceNumber;
+    final long length;
+    final File file;
+    if (compactEntries != null) {
+      int slot = compactEntries.getSlot(key);
+      if (slot == CompactHexLruIndex.NO_SLOT || !compactEntries.isReadable(slot)) {
+        return null;
+      }
+      file = getCleanFile(key);
+      sequenceNumber = compactEntries.getSequenceNumber(slot);
+      length = compactEntries.getLength(slot);
+    } else {
+      Entry entry = lruEntries.get(key);
+      if (entry == null || !entry.readable) {
+        return null;
+      }
+      file = entry.getCleanFile();
+      sequenceNumber = entry.sequenceNumber;
+      length = entry.length;
     }
 
-    if (!entry.readable) {
-      return null;
-    }
-
-    File file = entry.getCleanFile();
     // A file must have been deleted manually!
     if (!file.exists()) {
       return null;
@@ -425,7 +554,7 @@ public final class DiskLruCache implements Closeable {
       executorService.submit(cleanupCallable);
     }
 
-    return new Value(key, entry.sequenceNumber, entry.length);
+    return new Value(key, sequenceNumber, length);
   }
 
   /**
@@ -438,20 +567,36 @@ public final class DiskLruCache implements Closeable {
 
   private synchronized Editor edit(String key, long expectedSequenceNumber) throws IOException {
     checkNotClosed();
-    Entry entry = lruEntries.get(key);
-    if (expectedSequenceNumber != ANY_SEQUENCE_NUMBER && (entry == null
-        || entry.sequenceNumber != expectedSequenceNumber)) {
-      return null; // Value is stale.
+    final Editor editor;
+    if (compactEntries != null) {
+      int slot = compactEntries.getSlot(key);
+      if (expectedSequenceNumber != ANY_SEQUENCE_NUMBER
+          && (slot == CompactHexLruIndex.NO_SLOT
+              || compactEntries.getSequenceNumber(slot) != expectedSequenceNumber)) {
+        return null; // Value is stale.
+      }
+      if (slot == CompactHexLruIndex.NO_SLOT) {
+        slot = compactEntries.getOrCreate(key);
+      } else if (compactEntries.getEditor(slot) != null) {
+        return null; // Another edit is in progress.
+      }
+      editor = new Editor(slot, key);
+      compactEntries.setEditor(slot, editor);
+    } else {
+      Entry entry = lruEntries.get(key);
+      if (expectedSequenceNumber != ANY_SEQUENCE_NUMBER
+          && (entry == null || entry.sequenceNumber != expectedSequenceNumber)) {
+        return null; // Value is stale.
+      }
+      if (entry == null) {
+        entry = new Entry(key);
+        lruEntries.put(key, entry);
+      } else if (entry.currentEditor != null) {
+        return null; // Another edit is in progress.
+      }
+      editor = new Editor(entry);
+      entry.currentEditor = editor;
     }
-    if (entry == null) {
-      entry = new Entry(key);
-      lruEntries.put(key, entry);
-    } else if (entry.currentEditor != null) {
-      return null; // Another edit is in progress.
-    }
-
-    Editor editor = new Editor(entry);
-    entry.currentEditor = editor;
 
     // Flush the journal before creating files to prevent file leaks.
     journalWriter.append(DIRTY);
@@ -494,14 +639,29 @@ public final class DiskLruCache implements Closeable {
   }
 
   private synchronized void completeEdit(Editor editor, boolean success) throws IOException {
-    Entry entry = editor.entry;
-    if (entry.currentEditor != editor) {
-      throw new IllegalStateException();
+    final Entry entry = editor.entry;
+    final int slot = editor.slot;
+    final String key;
+    final boolean wasReadable;
+    final File dirty;
+    if (compactEntries != null) {
+      if (compactEntries.getEditor(slot) != editor) {
+        throw new IllegalStateException();
+      }
+      key = editor.key;
+      wasReadable = compactEntries.isReadable(slot);
+      dirty = getDirtyFile(key);
+    } else {
+      if (entry.currentEditor != editor) {
+        throw new IllegalStateException();
+      }
+      key = entry.key;
+      wasReadable = entry.readable;
+      dirty = entry.getDirtyFile();
     }
-    File dirty = entry.getDirtyFile();
 
     // If this edit is creating the entry for the first time, it must have a value.
-    if (success && !entry.readable) {
+    if (success && !wasReadable) {
       if (!editor.written) {
         editor.abort();
         throw new IllegalStateException("Newly created entry didn't create value");
@@ -514,11 +674,15 @@ public final class DiskLruCache implements Closeable {
 
     if (success) {
       if (dirty.exists()) {
-        File clean = entry.getCleanFile();
+        File clean = compactEntries != null ? getCleanFile(key) : entry.getCleanFile();
         dirty.renameTo(clean);
-        long oldLength = entry.length;
+        long oldLength = compactEntries != null ? compactEntries.getLength(slot) : entry.length;
         long newLength = clean.length();
-        entry.length = newLength;
+        if (compactEntries != null) {
+          compactEntries.setLength(slot, newLength);
+        } else {
+          entry.length = newLength;
+        }
         size = size - oldLength + newLength;
       }
     } else {
@@ -526,24 +690,43 @@ public final class DiskLruCache implements Closeable {
     }
 
     redundantOpCount++;
-    entry.currentEditor = null;
-    if (entry.readable | success) {
-      entry.readable = true;
+    if (compactEntries != null) {
+      compactEntries.setEditor(slot, null);
+    } else {
+      entry.currentEditor = null;
+    }
+    if (wasReadable || success) {
+      long entryLength;
+      if (compactEntries != null) {
+        compactEntries.setReadable(slot, true);
+        entryLength = compactEntries.getLength(slot);
+      } else {
+        entry.readable = true;
+        entryLength = entry.length;
+      }
       journalWriter.append(CLEAN);
       journalWriter.append(' ');
-      journalWriter.append(entry.key);
+      journalWriter.append(key);
       journalWriter.append(' ');
-      journalWriter.append(Long.toString(entry.length));
+      journalWriter.append(Long.toString(entryLength));
       journalWriter.append('\n');
 
       if (success) {
-        entry.sequenceNumber = nextSequenceNumber++;
+        if (compactEntries != null) {
+          compactEntries.setSequenceNumber(slot, nextSequenceNumber++);
+        } else {
+          entry.sequenceNumber = nextSequenceNumber++;
+        }
       }
     } else {
-      lruEntries.remove(entry.key);
+      if (compactEntries != null) {
+        compactEntries.removeSlot(slot);
+      } else {
+        lruEntries.remove(key);
+      }
       journalWriter.append(REMOVE);
       journalWriter.append(' ');
-      journalWriter.append(entry.key);
+      journalWriter.append(key);
       journalWriter.append('\n');
     }
     flushWriter(journalWriter);
@@ -553,6 +736,10 @@ public final class DiskLruCache implements Closeable {
     }
   }
 
+  private int entryCount() {
+    return compactEntries != null ? compactEntries.size() : lruEntries.size();
+  }
+
   /**
    * We only rebuild the journal when it will halve the size of the journal
    * and eliminate at least 2000 ops.
@@ -560,7 +747,7 @@ public final class DiskLruCache implements Closeable {
   private boolean journalRebuildRequired() {
     final int redundantOpCompactThreshold = 2000;
     return redundantOpCount >= redundantOpCompactThreshold //
-        && redundantOpCount >= lruEntries.size();
+        && redundantOpCount >= entryCount();
   }
 
   /**
@@ -571,17 +758,35 @@ public final class DiskLruCache implements Closeable {
    */
   public synchronized boolean remove(String key) throws IOException {
     checkNotClosed();
-    Entry entry = lruEntries.get(key);
-    if (entry == null || entry.currentEditor != null) {
-      return false;
+    final int slot;
+    final Entry entry;
+    final File file;
+    if (compactEntries != null) {
+      slot = compactEntries.getSlot(key);
+      if (slot == CompactHexLruIndex.NO_SLOT || compactEntries.getEditor(slot) != null) {
+        return false;
+      }
+      entry = null;
+      file = getCleanFile(key);
+    } else {
+      slot = CompactHexLruIndex.NO_SLOT;
+      entry = lruEntries.get(key);
+      if (entry == null || entry.currentEditor != null) {
+        return false;
+      }
+      file = entry.getCleanFile();
     }
 
-    File file = entry.getCleanFile();
     if (file.exists() && !file.delete()) {
       throw new IOException("failed to delete " + file);
     }
-    size -= entry.length;
-    entry.length = 0;
+    if (compactEntries != null) {
+      size -= compactEntries.getLength(slot);
+      compactEntries.setLength(slot, 0);
+    } else {
+      size -= entry.length;
+      entry.length = 0;
+    }
 
     redundantOpCount++;
     journalWriter.append(REMOVE);
@@ -589,7 +794,11 @@ public final class DiskLruCache implements Closeable {
     journalWriter.append(key);
     journalWriter.append('\n');
 
-    lruEntries.remove(key);
+    if (compactEntries != null) {
+      compactEntries.removeSlot(slot);
+    } else {
+      lruEntries.remove(key);
+    }
 
     if (journalRebuildRequired()) {
       executorService.submit(cleanupCallable);
@@ -621,9 +830,15 @@ public final class DiskLruCache implements Closeable {
     if (journalWriter == null) {
       return; // Already closed.
     }
-    for (Entry entry : new ArrayList<Entry>(lruEntries.values())) {
-      if (entry.currentEditor != null) {
-        entry.currentEditor.abort();
+    if (compactEntries != null) {
+      for (Editor editor : compactEntries.snapshotActiveEditors()) {
+        editor.abort();
+      }
+    } else {
+      for (Entry entry : new ArrayList<Entry>(lruEntries.values())) {
+        if (entry.currentEditor != null) {
+          entry.currentEditor.abort();
+        }
       }
     }
     trimToSize();
@@ -633,9 +848,25 @@ public final class DiskLruCache implements Closeable {
 
   private void trimToSize() throws IOException {
     while (size > maxSize) {
-      Map.Entry<String, Entry> toEvict = lruEntries.entrySet().iterator().next();
-      remove(toEvict.getKey());
+      if (compactEntries != null) {
+        int head = compactEntries.headSlot();
+        if (head == CompactHexLruIndex.NO_SLOT) {
+          break;
+        }
+        remove(compactEntries.getKey(head));
+      } else {
+        Map.Entry<String, Entry> toEvict = lruEntries.entrySet().iterator().next();
+        remove(toEvict.getKey());
+      }
     }
+  }
+
+  private File getCleanFile(String key) {
+    return new File(directory, key + ".0");
+  }
+
+  private File getDirtyFile(String key) {
+    return new File(directory, key + ".0.tmp");
   }
 
   /**
@@ -740,11 +971,21 @@ public final class DiskLruCache implements Closeable {
   /** Edits the value for an entry. */
   public final class Editor {
     private final Entry entry;
+    private final int slot;
+    private final String key;
     private boolean written;
     private boolean committed;
 
     private Editor(Entry entry) {
       this.entry = entry;
+      this.slot = CompactHexLruIndex.NO_SLOT;
+      this.key = null;
+    }
+
+    private Editor(int slot, String key) {
+      this.entry = null;
+      this.slot = slot;
+      this.key = key;
     }
 
     /**
@@ -753,14 +994,15 @@ public final class DiskLruCache implements Closeable {
      */
     private InputStream newInputStream() throws IOException {
       synchronized (DiskLruCache.this) {
-        if (entry.currentEditor != this) {
+        if (!isCurrentEditor()) {
           throw new IllegalStateException();
         }
-        if (!entry.readable) {
+        if (!isEntryReadable()) {
           return null;
         }
         try {
-          return new FileInputStream(entry.getCleanFile());
+          File cleanFile = entry != null ? entry.getCleanFile() : getCleanFile(key);
+          return new FileInputStream(cleanFile);
         } catch (FileNotFoundException e) {
           return null;
         }
@@ -778,16 +1020,24 @@ public final class DiskLruCache implements Closeable {
 
     public File getFile() throws IOException {
       synchronized (DiskLruCache.this) {
-        if (entry.currentEditor != this) {
+        if (!isCurrentEditor()) {
           throw new IllegalStateException();
         }
-        if (!entry.readable) {
+        if (!isEntryReadable()) {
           written = true;
         }
-        File dirtyFile = entry.getDirtyFile();
+        File dirtyFile = entry != null ? entry.getDirtyFile() : getDirtyFile(key);
         directory.mkdirs();
         return dirtyFile;
       }
+    }
+
+    private boolean isCurrentEditor() {
+      return entry != null ? entry.currentEditor == this : compactEntries.getEditor(slot) == this;
+    }
+
+    private boolean isEntryReadable() {
+      return entry != null ? entry.readable : compactEntries.isReadable(slot);
     }
 
     /** Sets the value to {@code value}. */
