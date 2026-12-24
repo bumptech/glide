@@ -50,17 +50,34 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
+import org.junit.runners.Parameterized;
+import org.junit.runners.Parameterized.Parameters;
 
-@RunWith(JUnit4.class)
+@RunWith(Parameterized.class)
 public final class DiskLruCacheTest {
   private final int appVersion = 100;
+  private final boolean useCompactIndex;
   private File cacheDir;
   private File journalFile;
   private File journalBkpFile;
   private DiskLruCache cache;
 
   @Rule public TemporaryFolder tempDir = new TemporaryFolder();
+
+  @Parameters(name = "compactIndex={0}")
+  public static List<Object[]> parameters() {
+    return Arrays.asList(new Object[] {false}, new Object[] {true});
+  }
+
+  public DiskLruCacheTest(boolean useCompactIndex) {
+    this.useCompactIndex = useCompactIndex;
+  }
+
+  private DiskLruCache openCache(File dir, long maxSize) throws Exception {
+    return useCompactIndex
+        ? DiskLruCache.open(dir, appVersion, maxSize, true)
+        : DiskLruCache.open(dir, appVersion, maxSize);
+  }
 
   @BeforeClass
   public static void setUpClass() {
@@ -74,7 +91,7 @@ public final class DiskLruCacheTest {
     for (File file : cacheDir.listFiles()) {
       file.delete();
     }
-    cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    cache = openCache(cacheDir, Integer.MAX_VALUE);
   }
 
   @After public void tearDown() throws Exception {
@@ -103,7 +120,7 @@ public final class DiskLruCacheTest {
     creator.commit();
     cache.close();
 
-    cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    cache = openCache(cacheDir, Integer.MAX_VALUE);
     DiskLruCache.Value value = cache.get("k1");
     assertThat(value.getString()).isEqualTo("A");
     assertThat(value.getLength()).isEqualTo(1);
@@ -115,7 +132,7 @@ public final class DiskLruCacheTest {
     creator.commit();
 
     // Simulate a dirty close of 'cache' by opening the cache directory again.
-    DiskLruCache cache2 = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    DiskLruCache cache2 = openCache(cacheDir, Integer.MAX_VALUE);
     DiskLruCache.Value value = cache2.get("k1");
     assertThat(value.getString()).isEqualTo("A");
     assertThat(value.getLength()).isEqualTo(1);
@@ -199,7 +216,7 @@ public final class DiskLruCacheTest {
     writeFile(cleanFile0, "A");
     writeFile(dirtyFile0, "C");
     createJournal("CLEAN k1 1", "DIRTY   k1");
-    cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    cache = openCache(cacheDir, Integer.MAX_VALUE);
     assertThat(cleanFile0.exists()).isFalse();
     assertThat(dirtyFile0.exists()).isFalse();
     assertThat(cache.get("k1")).isNull();
@@ -209,7 +226,7 @@ public final class DiskLruCacheTest {
     cache.close();
     generateSomeGarbageFiles();
     createJournalWithHeader(MAGIC, "0", "100", "1", "");
-    cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    cache = openCache(cacheDir, Integer.MAX_VALUE);
     assertGarbageFilesAllDeleted();
   }
 
@@ -217,7 +234,7 @@ public final class DiskLruCacheTest {
     cache.close();
     generateSomeGarbageFiles();
     createJournalWithHeader(MAGIC, "1", "101", "1", "");
-    cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    cache = openCache(cacheDir, Integer.MAX_VALUE);
     assertGarbageFilesAllDeleted();
   }
 
@@ -225,7 +242,7 @@ public final class DiskLruCacheTest {
     cache.close();
     generateSomeGarbageFiles();
     createJournalWithHeader(MAGIC, "1", "100", "2", "");
-    cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    cache = openCache(cacheDir, Integer.MAX_VALUE);
     assertGarbageFilesAllDeleted();
   }
 
@@ -233,7 +250,7 @@ public final class DiskLruCacheTest {
     cache.close();
     generateSomeGarbageFiles();
     createJournalWithHeader(MAGIC, "1", "100", "1", "x");
-    cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    cache = openCache(cacheDir, Integer.MAX_VALUE);
     assertGarbageFilesAllDeleted();
   }
 
@@ -241,7 +258,7 @@ public final class DiskLruCacheTest {
     cache.close();
     generateSomeGarbageFiles();
     createJournal("CLEAN k1 1", "BOGUS");
-    cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    cache = openCache(cacheDir, Integer.MAX_VALUE);
     assertGarbageFilesAllDeleted();
     assertThat(cache.get("k1")).isNull();
   }
@@ -250,7 +267,7 @@ public final class DiskLruCacheTest {
     cache.close();
     generateSomeGarbageFiles();
     createJournal("CLEAN k1 0000x001");
-    cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    cache = openCache(cacheDir, Integer.MAX_VALUE);
     assertGarbageFilesAllDeleted();
     assertThat(cache.get("k1")).isNull();
   }
@@ -261,13 +278,13 @@ public final class DiskLruCacheTest {
     Writer writer = new FileWriter(journalFile);
     writer.write(MAGIC + "\n" + VERSION_1 + "\n100\n1\n\nCLEAN k1 1"); // no trailing newline
     writer.close();
-    cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    cache = openCache(cacheDir, Integer.MAX_VALUE);
     assertThat(cache.get("k1")).isNull();
 
     // The journal is not corrupt when editing after a truncated line.
     set("k1", "C");
     cache.close();
-    cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    cache = openCache(cacheDir, Integer.MAX_VALUE);
     assertValue("k1", "C");
   }
 
@@ -275,7 +292,7 @@ public final class DiskLruCacheTest {
     cache.close();
     generateSomeGarbageFiles();
     createJournal("CLEAN k1 1 1");
-    cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    cache = openCache(cacheDir, Integer.MAX_VALUE);
     assertGarbageFilesAllDeleted();
     assertThat(cache.get("k1")).isNull();
   }
@@ -328,7 +345,7 @@ public final class DiskLruCacheTest {
 
   @Test public void growMaxSize() throws Exception {
     cache.close();
-    cache = DiskLruCache.open(cacheDir, appVersion, 10);
+    cache = openCache(cacheDir, 10);
     set("a", "aaaa"); // size 4
     set("b", "bbbbbb"); // size 6
     cache.setMaxSize(20);
@@ -338,7 +355,7 @@ public final class DiskLruCacheTest {
 
   @Test public void shrinkMaxSizeEvicts() throws Exception {
     cache.close();
-    cache = DiskLruCache.open(cacheDir, appVersion, 20);
+    cache = openCache(cacheDir, 20);
     set("a", "aaaa"); // size 4
     set("b", "bbbbbb"); // size 6
     set("c", "cc"); // size 12
@@ -350,7 +367,7 @@ public final class DiskLruCacheTest {
 
   @Test public void evictOnInsert() throws Exception {
     cache.close();
-    cache = DiskLruCache.open(cacheDir, appVersion, 10);
+    cache = openCache(cacheDir, 10);
 
     set("a", "aaaa"); // size 4
     set("b", "bbbbbb"); // size 6
@@ -386,7 +403,7 @@ public final class DiskLruCacheTest {
 
   @Test public void evictOnUpdate() throws Exception {
     cache.close();
-    cache = DiskLruCache.open(cacheDir, appVersion, 10);
+    cache = openCache(cacheDir, 10);
 
     set("a", "aaa"); // size 3
     set("b", "bbb"); // size 3
@@ -404,7 +421,7 @@ public final class DiskLruCacheTest {
 
   @Test public void evictionHonorsLruFromCurrentSession() throws Exception {
     cache.close();
-    cache = DiskLruCache.open(cacheDir, appVersion, 10);
+    cache = openCache(cacheDir, 10);
     set("a", "aa");
     set("b", "bb");
     set("c", "cc");
@@ -436,7 +453,7 @@ public final class DiskLruCacheTest {
     cache.get("b"); // 'B' is now least recently used.
     assertThat(cache.size()).isEqualTo(12);
     cache.close();
-    cache = DiskLruCache.open(cacheDir, appVersion, 10);
+    cache = openCache(cacheDir, 10);
 
     set("g", "gg");
     cache.flush();
@@ -452,7 +469,7 @@ public final class DiskLruCacheTest {
 
   @Test public void cacheSingleEntryOfSizeGreaterThanMaxSize() throws Exception {
     cache.close();
-    cache = DiskLruCache.open(cacheDir, appVersion, 10);
+    cache = openCache(cacheDir, 10);
     set("a", "aaaaaaaaaaa"); // size=11
     cache.flush();
     assertAbsent("a");
@@ -460,7 +477,7 @@ public final class DiskLruCacheTest {
 
   @Test public void cacheSingleValueOfSizeGreaterThanMaxSize() throws Exception {
     cache.close();
-    cache = DiskLruCache.open(cacheDir, appVersion, 10);
+    cache = openCache(cacheDir, 10);
     set("a", "aaaaaaaaaaaa"); // size=12
     cache.flush();
     assertAbsent("a");
@@ -468,7 +485,7 @@ public final class DiskLruCacheTest {
 
   @Test public void constructorDoesNotAllowZeroCacheSize() throws Exception {
     try {
-      DiskLruCache.open(cacheDir, appVersion, 0);
+      openCache(cacheDir, 0);
       Assert.fail();
     } catch (IllegalArgumentException expected) {
     }
@@ -532,7 +549,7 @@ public final class DiskLruCacheTest {
       assertValue("a", "a");
       assertValue("b", "b");
       cache.close();
-      cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+      cache = openCache(cacheDir, Integer.MAX_VALUE);
       if (journalLength < lastJournalLength) {
         System.out
             .printf("Journal compacted from %s bytes to %s bytes\n", lastJournalLength,
@@ -551,7 +568,7 @@ public final class DiskLruCacheTest {
       set("a", "a");
       set("b", "b");
       cache.close();
-      cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+      cache = openCache(cacheDir, Integer.MAX_VALUE);
       if (journalLength < lastJournalLength) {
         System.out
             .printf("Journal compacted from %s bytes to %s bytes\n", lastJournalLength,
@@ -571,7 +588,7 @@ public final class DiskLruCacheTest {
     assertThat(journalFile.renameTo(journalBkpFile)).isTrue();
     assertThat(journalFile.exists()).isFalse();
 
-    cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    cache = openCache(cacheDir, Integer.MAX_VALUE);
 
     DiskLruCache.Value value = cache.get("k1");
     assertThat(value.getString()).isEqualTo("ABC");
@@ -597,7 +614,7 @@ public final class DiskLruCacheTest {
     assertThat(journalFile.exists()).isTrue();
     assertThat(journalBkpFile.exists()).isTrue();
 
-    cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    cache = openCache(cacheDir, Integer.MAX_VALUE);
 
     DiskLruCache.Value valueA = cache.get("k1");
     assertThat(valueA.getString()).isEqualTo("ABC");
@@ -614,7 +631,7 @@ public final class DiskLruCacheTest {
   @Test public void openCreatesDirectoryIfNecessary() throws Exception {
     cache.close();
     File dir = tempDir.newFolder("testOpenCreatesDirectoryIfNecessary");
-    cache = DiskLruCache.open(dir, appVersion, Integer.MAX_VALUE);
+    cache = openCache(dir, Integer.MAX_VALUE);
     set("a", "a");
     assertThat(new File(dir, "a.0").exists()).isTrue();
     assertThat(new File(dir, "journal").exists()).isTrue();
@@ -659,7 +676,7 @@ public final class DiskLruCacheTest {
 
   @Test public void editSinceEvicted() throws Exception {
     cache.close();
-    cache = DiskLruCache.open(cacheDir, appVersion, 10);
+    cache = openCache(cacheDir, 10);
     set("a", "aaaaa"); // size 5
     DiskLruCache.Value value = cache.get("a");
     set("b", "bbbbb"); // size 5
@@ -670,7 +687,7 @@ public final class DiskLruCacheTest {
 
   @Test public void editSinceEvictedAndRecreated() throws Exception {
     cache.close();
-    cache = DiskLruCache.open(cacheDir, appVersion, 10);
+    cache = openCache(cacheDir, 10);
     set("a", "aaaaa"); // size 5
     DiskLruCache.Value value = cache.get("a");
     set("b", "bbbbb"); // size 5
