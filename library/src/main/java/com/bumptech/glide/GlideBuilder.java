@@ -43,6 +43,8 @@ import java.util.Map;
 /** A builder class for setting default structural classes for Glide to use. */
 @SuppressWarnings("PMD.ImmutableField")
 public final class GlideBuilder {
+  private static final String TAG = "Glide";
+
   private final Map<Class<?>, TransitionOptions<?, ?>> defaultTransitionOptions = new ArrayMap<>();
   private final GlideExperiments.Builder glideExperimentsBuilder = new GlideExperiments.Builder();
   @Nullable private Engine engine;
@@ -741,6 +743,71 @@ public final class GlideBuilder {
   }
 
   /**
+   * Sets whether Glide trims its {@link BitmapPool} and {@link ArrayPool} again after the resources
+   * that {@link Glide#trimMemory(int)} or {@link Glide#clearMemory()} evicted from the {@link
+   * MemoryCache} have been recycled.
+   *
+   * <p>Resources evicted from the {@link MemoryCache} are recycled in a later main thread message,
+   * which returns their {@link Bitmap}s (and, for animated GIFs, their decoder buffers) to the
+   * pools after the pools were already trimmed. Without this fix, the pools can be refilled right
+   * after {@link android.content.ComponentCallbacks2#TRIM_MEMORY_RUNNING_CRITICAL}, {@link
+   * android.content.ComponentCallbacks2#TRIM_MEMORY_UI_HIDDEN} or a higher level trimmed them, or
+   * {@link Glide#clearMemory()} (for example from {@link
+   * android.content.ComponentCallbacks#onLowMemory()}) cleared them. This includes resources
+   * evicted when {@link Glide#setMemoryCategory(MemoryCategory)} or {@link
+   * #setMemoryCategoryInBackground(MemoryCategory)} shrinks the memory cache right after such a
+   * trim.
+   *
+   * <p>Defaults to {@code false}.
+   *
+   * <p>This is an experimental API that may be removed in the future.
+   */
+  @CanIgnoreReturnValue
+  public GlideBuilder experimentalSetEnableBitmapPoolRefillAfterTrimFix(boolean isEnabled) {
+    glideExperimentsBuilder.update(new EnableBitmapPoolRefillAfterTrimFix(), isEnabled);
+    return this;
+  }
+
+  /**
+   * Set to {@code true} to make Glide scale the maximum sizes of its {@link MemoryCache} and {@link
+   * BitmapPool} with the pixel area of the app's currently started windows.
+   *
+   * <p>By default {@link MemorySizeCalculator} sizes the memory cache and bitmap pool once, from
+   * the Application's display metrics when Glide is initialized. With this option, Glide scales the
+   * calculator's unclamped screen-based target by the effective pixel area of started
+   * non-picture-in-picture windows divided by that initial display area, and then clamps the result
+   * to {@link MemorySizeCalculator#getMemoryCacheAndBitmapPoolSizeLimit()}. On Android 11 (API
+   * level 30) and higher, the effective area is the exact geometric union of started window bounds
+   * per display, summed across displays (handling side-by-side Activity embedding without
+   * undercounting and overlapping translucent Activities without double-counting). On older
+   * versions, the area of the largest started window is used instead.
+   *
+   * <p>The multiplier is re-computed when an Activity starts or stops, when an Activity that
+   * started before Glide was initialized is first used with Glide, and after configuration changes
+   * of the application or, on Android 13 (API level 33) and higher for apps that target it, of a
+   * started Activity. On older versions, a window resize that is only delivered to an Activity that
+   * handles configuration changes itself takes effect the next time an Activity starts or stops.
+   *
+   * <p>Only the window multiplier is capped by {@link
+   * MemorySizeCalculator#getMemoryCacheAndBitmapPoolSizeLimit()}. The current {@link
+   * MemoryCategory} is applied on top, so {@link MemoryCategory#HIGH} can exceed that limit, as it
+   * can without this option. Multiplier changes smaller than 10% are ignored to avoid churning the
+   * caches, and the sizes are kept while no window is started.
+   *
+   * <p>This option has no effect if a {@link MemoryCache} or {@link BitmapPool} is set with {@link
+   * #setMemoryCache(MemoryCache)} or {@link #setBitmapPool(BitmapPool)}.
+   *
+   * <p>Defaults to {@code false}.
+   *
+   * <p>This is an experimental API that may be removed in the future.
+   */
+  @CanIgnoreReturnValue
+  public GlideBuilder experimentalSetEnableWindowAwareMemorySizing(boolean isEnabled) {
+    glideExperimentsBuilder.update(new EnableWindowAwareMemorySizing(), isEnabled);
+    return this;
+  }
+
+  /**
    * Set to {@code true} to make loads skip an active resource that no request holds anymore,
    * instead of acquiring it again. The load then falls through to the memory cache.
    *
@@ -906,6 +973,8 @@ public final class GlideBuilder {
       connectivityMonitorFactory = new DefaultConnectivityMonitorFactory();
     }
 
+    boolean isMemorySizedByCalculator = bitmapPool == null && memoryCache == null;
+
     if (bitmapPool == null) {
       int size = memorySizeCalculator.getBitmapPoolSize();
       if (size > 0) {
@@ -949,6 +1018,18 @@ public final class GlideBuilder {
     RequestManagerRetriever requestManagerRetriever =
         new RequestManagerRetriever(requestManagerFactory);
 
+    WindowAwareMemorySizer windowAwareMemorySizer = null;
+    if (experiments.isEnabled(EnableWindowAwareMemorySizing.class)) {
+      if (isMemorySizedByCalculator) {
+        windowAwareMemorySizer = WindowAwareMemorySizer.create(context, memorySizeCalculator);
+      } else if (Log.isLoggable(TAG, Log.WARN)) {
+        Log.w(
+            TAG,
+            "Window aware memory sizing is disabled because a custom MemoryCache or BitmapPool"
+                + " was set");
+      }
+    }
+
     return new Glide(
         context,
         engine,
@@ -963,7 +1044,8 @@ public final class GlideBuilder {
         defaultRequestListeners,
         manifestModules,
         annotationGeneratedGlideModule,
-        experiments);
+        experiments,
+        windowAwareMemorySizer);
   }
 
   static final class ManualOverrideHardwareBitmapMaxFdCount implements Experiment {
@@ -1004,6 +1086,12 @@ public final class GlideBuilder {
 
   /** See {@link #experimentalSetTrimMemoryWithoutOsUiHidden(boolean)}. */
   public static final class TrimMemoryWithoutOsUiHidden implements Experiment {}
+
+  /** See {@link #experimentalSetEnableBitmapPoolRefillAfterTrimFix(boolean)}. */
+  static final class EnableBitmapPoolRefillAfterTrimFix implements Experiment {}
+
+  /** See {@link #experimentalSetEnableWindowAwareMemorySizing(boolean)}. */
+  public static final class EnableWindowAwareMemorySizing implements Experiment {}
 
   /** See {@link #experimentalSetEnableActiveResourceReleaseRaceFix(boolean)}. */
   public static final class EnableActiveResourceReleaseRaceFix implements Experiment {}

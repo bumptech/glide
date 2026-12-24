@@ -22,6 +22,8 @@ public final class MemorySizeCalculator {
 
   private final int bitmapPoolSize;
   private final int memoryCacheSize;
+  private final int memoryCacheAndBitmapPoolSizeLimit;
+  private final long targetMemoryCacheAndBitmapPoolSize;
   private final Context context;
   private final int arrayPoolSize;
 
@@ -51,6 +53,8 @@ public final class MemorySizeCalculator {
 
     int targetMemoryCacheSize = Math.round(screenSize * builder.memoryCacheScreens);
     int availableSize = maxSize - arrayPoolSize;
+    memoryCacheAndBitmapPoolSizeLimit = Math.max(0, availableSize);
+    targetMemoryCacheAndBitmapPoolSize = (long) targetMemoryCacheSize + targetBitmapPoolSize;
 
     if (targetMemoryCacheSize + targetBitmapPoolSize <= availableSize) {
       memoryCacheSize = targetMemoryCacheSize;
@@ -95,6 +99,36 @@ public final class MemorySizeCalculator {
   /** Returns the recommended array pool size for the device it is run on in bytes. */
   public int getArrayPoolSizeInBytes() {
     return arrayPoolSize;
+  }
+
+  /**
+   * Returns the limit in bytes for the combined sizes of the memory cache and the bitmap pool on
+   * the device it is run on: the device's memory class times {@link
+   * Builder#setMaxSizeMultiplier(float)} (or {@link Builder#setLowMemoryMaxSizeMultiplier(float)}
+   * on low RAM devices), minus {@link #getArrayPoolSizeInBytes()}, or 0 if the array pool alone
+   * exceeds that budget.
+   *
+   * <p>{@link #getMemoryCacheSize()} and {@link #getBitmapPoolSize()} are chosen to fit within this
+   * limit (up to rounding), and are smaller than it when their screen based targets fit.
+   *
+   * <p>This is an experimental API that may be removed in the future.
+   */
+  public int getMemoryCacheAndBitmapPoolSizeLimit() {
+    return memoryCacheAndBitmapPoolSizeLimit;
+  }
+
+  /**
+   * Returns the unclamped screen-based target sum in bytes for the memory cache and bitmap pool
+   * before applying {@link #getMemoryCacheAndBitmapPoolSizeLimit()}.
+   *
+   * <p>When the screen-based targets fit within {@link #getMemoryCacheAndBitmapPoolSizeLimit()},
+   * this equals {@link #getMemoryCacheSize()} plus {@link #getBitmapPoolSize()}. When the device's
+   * memory class limits the sizes, this value is larger than their sum.
+   *
+   * <p>This is an experimental API that may be removed in the future.
+   */
+  public long getTargetMemoryCacheAndBitmapPoolSize() {
+    return targetMemoryCacheAndBitmapPoolSize;
   }
 
   private static int getMaxSize(
