@@ -741,6 +741,32 @@ public final class GlideBuilder {
   }
 
   /**
+   * Sets whether Glide trims its {@link BitmapPool} and {@link ArrayPool} again after the resources
+   * that {@link Glide#trimMemory(int)} or {@link Glide#clearMemory()} evicted from the {@link
+   * MemoryCache} have been recycled.
+   *
+   * <p>Resources evicted from the {@link MemoryCache} are recycled in a later main thread message,
+   * which returns their {@link Bitmap}s (and, for animated GIFs, their decoder buffers) to the
+   * pools after the pools were already trimmed. Without this fix, the pools can be refilled right
+   * after {@link android.content.ComponentCallbacks2#TRIM_MEMORY_RUNNING_CRITICAL}, {@link
+   * android.content.ComponentCallbacks2#TRIM_MEMORY_UI_HIDDEN} or a higher level trimmed them, or
+   * {@link Glide#clearMemory()} (for example from {@link
+   * android.content.ComponentCallbacks#onLowMemory()}) cleared them. This includes resources
+   * evicted when {@link Glide#setMemoryCategory(MemoryCategory)} or {@link
+   * #setMemoryCategoryInBackground(MemoryCategory)} shrinks the memory cache right after such a
+   * trim.
+   *
+   * <p>Defaults to {@code false}.
+   *
+   * <p>This is an experimental API that may be removed in the future.
+   */
+  @CanIgnoreReturnValue
+  public GlideBuilder experimentalSetEnableBitmapPoolRefillAfterTrimFix(boolean isEnabled) {
+    glideExperimentsBuilder.update(new EnableBitmapPoolRefillAfterTrimFix(), isEnabled);
+    return this;
+  }
+
+  /**
    * Set to {@code true} to make loads skip an active resource that no request holds anymore,
    * instead of acquiring it again. The load then falls through to the memory cache.
    *
@@ -1005,6 +1031,9 @@ public final class GlideBuilder {
 
   /** See {@link #experimentalSetTrimMemoryWithoutOsUiHidden(boolean)}. */
   public static final class TrimMemoryWithoutOsUiHidden implements Experiment {}
+
+  /** See {@link #experimentalSetEnableBitmapPoolRefillAfterTrimFix(boolean)}. */
+  static final class EnableBitmapPoolRefillAfterTrimFix implements Experiment {}
 
   /** See {@link #experimentalSetEnableActiveResourceReleaseRaceFix(boolean)}. */
   public static final class EnableActiveResourceReleaseRaceFix implements Experiment {}

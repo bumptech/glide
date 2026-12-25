@@ -62,6 +62,12 @@ public class Glide implements ComponentCallbacks2 {
           + "is attached or after the Fragment is destroyed).";
   private static final String TAG = "Glide";
 
+  /** A {@link #pendingPoolTrimLevel} that clears the pools, used by {@link #clearMemory()}. */
+  private static final int CLEAR_POOLS = Integer.MAX_VALUE;
+
+  /** The {@link #pendingPoolTrimLevel} while no pool trim is pending. */
+  private static final int NO_PENDING_POOL_TRIM = Integer.MIN_VALUE;
+
   @GuardedBy("Glide.class")
   private static volatile Glide glide;
 
@@ -89,6 +95,19 @@ public class Glide implements ComponentCallbacks2 {
   private MemoryCategory memoryCategoryInBackground;
   private MemoryCategory memoryCategoryInForeground = MemoryCategory.NORMAL;
   private final boolean enableTrimMemoryOnUiHidden;
+  private final boolean isBitmapPoolRefillAfterTrimFixEnabled;
+
+  private final Object poolTrimLock = new Object();
+
+  /**
+   * The highest level to trim the pools with again once pending recycles have run, {@link
+   * #CLEAR_POOLS}, or {@link #NO_PENDING_POOL_TRIM}. Guarded by {@link #poolTrimLock} because
+   * {@link #tearDown()} may cancel a pending trim from a non-main thread.
+   */
+  @GuardedBy("poolTrimLock")
+  private int pendingPoolTrimLevel = NO_PENDING_POOL_TRIM;
+
+  private final Runnable trimPoolsAgainRunnable = this::trimPoolsAgain;
   @Nullable private final AppVisibilityMemoryTrimmer appVisibilityMemoryTrimmer;
 
   private final GlideSupplier<SetMemoryCategoryOnLifecycleCallbacks> setMemoryCategoryCallbacks =
@@ -220,6 +239,7 @@ public class Glide implements ComponentCallbacks2 {
       if (glide != null) {
         glide.getContext().getApplicationContext().unregisterComponentCallbacks(glide);
         glide.unregisterActivityLifecycleCallbacks();
+        glide.cancelPendingPoolTrim();
         glide.engine.shutdown();
       }
       glide = null;
@@ -355,6 +375,8 @@ public class Glide implements ComponentCallbacks2 {
 
     this.enableTrimMemoryOnUiHidden =
         experiments.isEnabled(GlideBuilder.EnableTrimMemoryOnUiHidden.class);
+    this.isBitmapPoolRefillAfterTrimFixEnabled =
+        experiments.isEnabled(GlideBuilder.EnableBitmapPoolRefillAfterTrimFix.class);
     this.appVisibilityMemoryTrimmer =
         experiments.isEnabled(GlideBuilder.TrimMemoryWithoutOsUiHidden.class)
             ? new AppVisibilityMemoryTrimmer(this)
@@ -468,10 +490,13 @@ public class Glide implements ComponentCallbacks2 {
   public void clearMemory() {
     // Engine asserts this anyway when removing resources, fail faster and consistently
     Util.assertMainThread();
-    // memory cache needs to be cleared before bitmap pool to clear re-pooled Bitmaps too. See #687.
+    // Clear the memory cache before the pools so that the pools are cleared last (#687). Resources
+    // evicted from the memory cache still reach the pools later, see
+    // trimPoolsAgainAfterPendingRecycles.
     memoryCache.clearMemory();
     bitmapPool.clearMemory();
     arrayPool.clearMemory();
+    trimPoolsAgainAfterPendingRecycles(CLEAR_POOLS);
   }
 
   /**
@@ -489,10 +514,85 @@ public class Glide implements ComponentCallbacks2 {
         manager.onTrimMemory(level);
       }
     }
-    // memory cache needs to be trimmed before bitmap pool to trim re-pooled Bitmaps too. See #687.
+    // Trim the memory cache before the pools so that the pools are trimmed last (#687). Resources
+    // evicted from the memory cache still reach the pools later, see
+    // trimPoolsAgainAfterPendingRecycles.
     memoryCache.trimMemory(level);
     bitmapPool.trimMemory(level);
     arrayPool.trimMemory(level);
+    trimPoolsAgainAfterPendingRecycles(level);
+  }
+
+  /**
+   * Trims the bitmap pool and the array pool again with the given level once the resources that
+   * were just evicted from the memory cache have been recycled, if {@link
+   * GlideBuilder#experimentalSetEnableBitmapPoolRefillAfterTrimFix(boolean)} is enabled.
+   *
+   * <p>Trimming the memory cache before the pools (#687) no longer trims the Bitmaps and arrays
+   * that evicted resources return to the pools: {@link Engine#onResourceRemoved} recycles evicted
+   * resources in a later main thread message, to avoid deadlocks when recycling triggers recursive
+   * {@code clear()} calls, so they reach the pools after the pools were trimmed. Messages posted to
+   * the main thread run in the order they were posted, so a trim posted after the evictions also
+   * trims what they returned.
+   *
+   * <p>At most one trim is pending. It uses the highest level requested since it last ran, and
+   * shrinking the memory cache via {@link #setMemoryCategory(MemoryCategory)} moves it behind the
+   * recycles of any additional resources evicted. Known minor limitation: resources recycled on a
+   * subsequent message (for example animated GIF frames recycled on a later hop when the memory
+   * cache is zero) are not covered by this single follow-up trim.
+   */
+  private void trimPoolsAgainAfterPendingRecycles(int level) {
+    if (!isBitmapPoolRefillAfterTrimFixEnabled) {
+      return;
+    }
+    synchronized (poolTrimLock) {
+      pendingPoolTrimLevel = Math.max(pendingPoolTrimLevel, level);
+      repostPendingPoolTrimLocked();
+    }
+  }
+
+  /** Moves a pending pool trim behind the recycles of all resources evicted so far. */
+  private void repostPendingPoolTrim() {
+    if (!isBitmapPoolRefillAfterTrimFixEnabled) {
+      return;
+    }
+    synchronized (poolTrimLock) {
+      repostPendingPoolTrimLocked();
+    }
+  }
+
+  @GuardedBy("poolTrimLock")
+  private void repostPendingPoolTrimLocked() {
+    if (pendingPoolTrimLevel == NO_PENDING_POOL_TRIM) {
+      return;
+    }
+    Util.removeCallbacksOnUiThread(trimPoolsAgainRunnable);
+    Util.postOnUiThread(trimPoolsAgainRunnable);
+  }
+
+  private void cancelPendingPoolTrim() {
+    synchronized (poolTrimLock) {
+      pendingPoolTrimLevel = NO_PENDING_POOL_TRIM;
+      Util.removeCallbacksOnUiThread(trimPoolsAgainRunnable);
+    }
+  }
+
+  private void trimPoolsAgain() {
+    int level;
+    synchronized (poolTrimLock) {
+      level = pendingPoolTrimLevel;
+      pendingPoolTrimLevel = NO_PENDING_POOL_TRIM;
+    }
+    if (level == NO_PENDING_POOL_TRIM) {
+      return;
+    }
+    if (level == CLEAR_POOLS) {
+      bitmapPool.clearMemory();
+      arrayPool.clearMemory();
+    } else {
+      bitmapPool.trimMemory(level);
+      arrayPool.trimMemory(level);
+    }
   }
 
   /**
@@ -530,11 +630,15 @@ public class Glide implements ComponentCallbacks2 {
   public MemoryCategory setMemoryCategory(@NonNull MemoryCategory memoryCategory) {
     // Engine asserts this anyway when removing resources, fail faster and consistently
     Util.assertMainThread();
-    // memory cache needs to be trimmed before bitmap pool to trim re-pooled Bitmaps too. See #687.
+    // Trim the memory cache before the bitmap pool (#687). If a follow-up pool trim is pending
+    // and lowering the category evicts more resources, move the trim behind their recycles.
     memoryCache.setSizeMultiplier(memoryCategory.getMultiplier());
     bitmapPool.setSizeMultiplier(memoryCategory.getMultiplier());
     MemoryCategory oldCategory = this.memoryCategory;
     this.memoryCategory = memoryCategory;
+    if (memoryCategory.getMultiplier() < oldCategory.getMultiplier()) {
+      repostPendingPoolTrim();
+    }
     return oldCategory;
   }
 
