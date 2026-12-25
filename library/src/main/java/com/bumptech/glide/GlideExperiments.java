@@ -34,6 +34,7 @@ public class GlideExperiments {
   @Nullable private final Boolean useMediaStoreOpenFileApisIfPossible;
   @Nullable private final Boolean enableTrimMemoryOnUiHidden;
   @Nullable private final Boolean trimMemoryWithoutOsUiHidden;
+  @Nullable private final Boolean enableBitmapPoolRefillAfterTrimFix;
   @Nullable private final Boolean enableActiveResourceReleaseRaceFix;
   @Nullable private final Boolean enableThumbnailClearAfterPauseFix;
   @Nullable private final Boolean releaseEngineJobLockBeforeCallbacks;
@@ -62,6 +63,7 @@ public class GlideExperiments {
     this.useMediaStoreOpenFileApisIfPossible = builder.useMediaStoreOpenFileApisIfPossible;
     this.enableTrimMemoryOnUiHidden = builder.enableTrimMemoryOnUiHidden;
     this.trimMemoryWithoutOsUiHidden = builder.trimMemoryWithoutOsUiHidden;
+    this.enableBitmapPoolRefillAfterTrimFix = builder.enableBitmapPoolRefillAfterTrimFix;
     this.enableActiveResourceReleaseRaceFix = builder.enableActiveResourceReleaseRaceFix;
     this.enableThumbnailClearAfterPauseFix = builder.enableThumbnailClearAfterPauseFix;
     this.releaseEngineJobLockBeforeCallbacks = builder.releaseEngineJobLockBeforeCallbacks;
@@ -127,6 +129,10 @@ public class GlideExperiments {
     return isTrue(trimMemoryWithoutOsUiHidden);
   }
 
+  public boolean enableBitmapPoolRefillAfterTrimFix() {
+    return isTrue(enableBitmapPoolRefillAfterTrimFix);
+  }
+
   public boolean enableActiveResourceReleaseRaceFix() {
     return isTrue(enableActiveResourceReleaseRaceFix);
   }
@@ -176,6 +182,7 @@ public class GlideExperiments {
     @Nullable private Boolean useMediaStoreOpenFileApisIfPossible;
     @Nullable private Boolean enableTrimMemoryOnUiHidden;
     @Nullable private Boolean trimMemoryWithoutOsUiHidden;
+    @Nullable private Boolean enableBitmapPoolRefillAfterTrimFix;
     @Nullable private Boolean enableActiveResourceReleaseRaceFix;
     @Nullable private Boolean enableThumbnailClearAfterPauseFix;
     @Nullable private Boolean releaseEngineJobLockBeforeCallbacks;
@@ -265,6 +272,12 @@ public class GlideExperiments {
     @CanIgnoreReturnValue
     Builder setTrimMemoryWithoutOsUiHidden(boolean isEnabled) {
       this.trimMemoryWithoutOsUiHidden = isEnabled;
+      return this;
+    }
+
+    @CanIgnoreReturnValue
+    Builder setEnableBitmapPoolRefillAfterTrimFix(boolean isEnabled) {
+      this.enableBitmapPoolRefillAfterTrimFix = isEnabled;
       return this;
     }
 
