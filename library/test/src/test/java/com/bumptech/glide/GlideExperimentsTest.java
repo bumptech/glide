@@ -160,7 +160,7 @@ public final class GlideExperimentsTest {
             Glide.get(context)
                 .getGlideContext()
                 .getExperiments()
-                .isEnabled(GlideBuilder.RespectExifOrientationInImageDecoder.class))
+                .respectExifOrientationInImageDecoder())
         .isTrue();
   }
 
@@ -180,7 +180,7 @@ public final class GlideExperimentsTest {
             Glide.get(context)
                 .getGlideContext()
                 .getExperiments()
-                .isEnabled(GlideBuilder.UseBitmapFactoryForInputStreamsWithImageDecoder.class))
+                .useBitmapFactoryForInputStreamsWithImageDecoder())
         .isTrue();
   }
 
@@ -199,7 +199,7 @@ public final class GlideExperimentsTest {
             Glide.get(context)
                 .getGlideContext()
                 .getExperiments()
-                .isEnabled(GlideBuilder.EnableThumbnailClearAfterPauseFix.class))
+                .enableThumbnailClearAfterPauseFix())
         .isFalse();
   }
 
@@ -220,7 +220,7 @@ public final class GlideExperimentsTest {
             Glide.get(context)
                 .getGlideContext()
                 .getExperiments()
-                .isEnabled(GlideBuilder.EnableThumbnailClearAfterPauseFix.class))
+                .enableThumbnailClearAfterPauseFix())
         .isEqualTo(isEnabled);
   }
 
@@ -242,7 +242,7 @@ public final class GlideExperimentsTest {
             Glide.get(context)
                 .getGlideContext()
                 .getExperiments()
-                .isEnabled(GlideBuilder.ReleaseEngineJobLockBeforeCallbacks.class))
+                .releaseEngineJobLockBeforeCallbacks())
         .isEqualTo(isEnabled);
   }
 
