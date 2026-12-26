@@ -2,7 +2,9 @@ package com.bumptech.glide.load.engine.cache;
 
 import static com.bumptech.glide.RobolectricConstants.ROBOLECTRIC_SDK;
 import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.Mockito.mock;
@@ -170,5 +172,103 @@ public class DiskLruCacheWrapperTest {
     cache.clear();
 
     cache.get(mock(Key.class));
+  }
+
+  @Test
+  public void defaultCreate_disablesCompactIndex() throws IOException {
+    DiskLruCacheWrapper wrapper = (DiskLruCacheWrapper) cache;
+    wrapper.put(
+        key,
+        new DiskCache.Writer() {
+          @Override
+          public boolean write(@NonNull File file) {
+            try {
+              Util.writeFile(file, data);
+            } catch (IOException e) {
+              fail(e.toString());
+            }
+            return true;
+          }
+        });
+
+    assertFalse(wrapper.getDiskCache().isCompactIndexEnabled());
+    assertArrayEquals(data, Util.readFile(wrapper.get(key), data.length));
+  }
+
+  @Test
+  public void compactIndex_canInsertGetAndDelete() throws IOException {
+    File compactDir = new File(dir, "compact_wrapper_test");
+    DiskLruCacheWrapper compactCache =
+        (DiskLruCacheWrapper)
+            DiskLruCacheWrapper.create(compactDir, 10 * 1024 * 1024, /* useCompactIndex= */ true);
+    compactCache.put(
+        key,
+        new DiskCache.Writer() {
+          @Override
+          public boolean write(@NonNull File file) {
+            try {
+              Util.writeFile(file, data);
+            } catch (IOException e) {
+              fail(e.toString());
+            }
+            return true;
+          }
+        });
+
+    assertTrue(compactCache.getDiskCache().isCompactIndexEnabled());
+    byte[] received = Util.readFile(compactCache.get(key), data.length);
+    assertArrayEquals(data, received);
+
+    compactCache.delete(key);
+    assertNull(compactCache.get(key));
+    compactCache.clear();
+  }
+
+  @Test
+  public void internalCacheDiskCacheFactory_compactIndexConfiguration() throws IOException {
+    InternalCacheDiskCacheFactory defaultFactory =
+        new InternalCacheDiskCacheFactory(ApplicationProvider.getApplicationContext());
+    assertFalse(defaultFactory.isCompactIndexEnabled());
+    DiskLruCacheWrapper defaultBuilt = (DiskLruCacheWrapper) defaultFactory.build();
+    assertFalse(defaultBuilt.getDiskCache().isCompactIndexEnabled());
+    defaultBuilt.clear();
+
+    InternalCacheDiskCacheFactory sizedDefaultFactory =
+        new InternalCacheDiskCacheFactory(
+            ApplicationProvider.getApplicationContext(), 2 * 1024 * 1024);
+    assertFalse(sizedDefaultFactory.isCompactIndexEnabled());
+
+    InternalCacheDiskCacheFactory sizedCompactFactory =
+        new InternalCacheDiskCacheFactory(
+            ApplicationProvider.getApplicationContext(),
+            2 * 1024 * 1024,
+            /* useCompactIndex= */ true);
+    assertTrue(sizedCompactFactory.isCompactIndexEnabled());
+
+    InternalCacheDiskCacheFactory compactFactory =
+        new InternalCacheDiskCacheFactory(
+            ApplicationProvider.getApplicationContext(),
+            "compact_factory_dir",
+            1024 * 1024,
+            /* useCompactIndex= */ true);
+    assertTrue(compactFactory.isCompactIndexEnabled());
+
+    DiskLruCacheWrapper built = (DiskLruCacheWrapper) compactFactory.build();
+    built.put(
+        key,
+        new DiskCache.Writer() {
+          @Override
+          public boolean write(@NonNull File file) {
+            try {
+              Util.writeFile(file, data);
+            } catch (IOException e) {
+              fail(e.toString());
+            }
+            return true;
+          }
+        });
+    assertTrue(built.getDiskCache().isCompactIndexEnabled());
+    assertArrayEquals(data, Util.readFile(built.get(key), data.length));
+    built.clear();
   }
 }

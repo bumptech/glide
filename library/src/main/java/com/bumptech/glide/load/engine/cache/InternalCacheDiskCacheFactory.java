@@ -19,11 +19,28 @@ public final class InternalCacheDiskCacheFactory extends DiskLruCacheFactory {
   }
 
   public InternalCacheDiskCacheFactory(Context context, long diskCacheSize) {
-    this(context, DiskCache.Factory.DEFAULT_DISK_CACHE_DIR, diskCacheSize);
+    this(
+        context,
+        DiskCache.Factory.DEFAULT_DISK_CACHE_DIR,
+        diskCacheSize,
+        /* useCompactIndex= */ false);
+  }
+
+  public InternalCacheDiskCacheFactory(
+      Context context, long diskCacheSize, boolean useCompactIndex) {
+    this(context, DiskCache.Factory.DEFAULT_DISK_CACHE_DIR, diskCacheSize, useCompactIndex);
   }
 
   public InternalCacheDiskCacheFactory(
       final Context context, final String diskCacheName, long diskCacheSize) {
+    this(context, diskCacheName, diskCacheSize, /* useCompactIndex= */ false);
+  }
+
+  public InternalCacheDiskCacheFactory(
+      final Context context,
+      final String diskCacheName,
+      long diskCacheSize,
+      boolean useCompactIndex) {
     super(
         new CacheDirectoryGetter() {
           @Override
@@ -38,6 +55,7 @@ public final class InternalCacheDiskCacheFactory extends DiskLruCacheFactory {
             return cacheDirectory;
           }
         },
-        diskCacheSize);
+        diskCacheSize,
+        useCompactIndex);
   }
 }

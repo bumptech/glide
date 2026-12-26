@@ -26,6 +26,7 @@ public class DiskLruCacheWrapper implements DiskCache {
   private final SafeKeyGenerator safeKeyGenerator;
   private final File directory;
   private final long maxSize;
+  private final boolean useCompactIndex;
   private final DiskCacheWriteLocker writeLocker = new DiskCacheWriteLocker();
   private DiskLruCache diskLruCache;
 
@@ -58,7 +59,20 @@ public class DiskLruCacheWrapper implements DiskCache {
    * @return The new disk cache with the given arguments
    */
   public static DiskCache create(File directory, long maxSize) {
-    return new DiskLruCacheWrapper(directory, maxSize);
+    return create(directory, maxSize, /* useCompactIndex= */ false);
+  }
+
+  /**
+   * Create a new DiskCache in the given directory with a specified max size and optional compact
+   * key index.
+   *
+   * @param directory The directory for the disk cache
+   * @param maxSize The max size for the disk cache
+   * @param useCompactIndex Whether to enable {@link DiskLruCache}'s compact 256-bit hex key index
+   * @return The new disk cache with the given arguments
+   */
+  public static DiskCache create(File directory, long maxSize, boolean useCompactIndex) {
+    return new DiskLruCacheWrapper(directory, maxSize, useCompactIndex);
   }
 
   /**
@@ -68,14 +82,19 @@ public class DiskLruCacheWrapper implements DiskCache {
   // Deprecated public API.
   @SuppressWarnings({"WeakerAccess", "DeprecatedIsStillUsed"})
   protected DiskLruCacheWrapper(File directory, long maxSize) {
+    this(directory, maxSize, /* useCompactIndex= */ false);
+  }
+
+  private DiskLruCacheWrapper(File directory, long maxSize, boolean useCompactIndex) {
     this.directory = directory;
     this.maxSize = maxSize;
+    this.useCompactIndex = useCompactIndex;
     this.safeKeyGenerator = new SafeKeyGenerator();
   }
 
-  private synchronized DiskLruCache getDiskCache() throws IOException {
+  synchronized DiskLruCache getDiskCache() throws IOException {
     if (diskLruCache == null) {
-      diskLruCache = DiskLruCache.open(directory, APP_VERSION, maxSize);
+      diskLruCache = DiskLruCache.open(directory, APP_VERSION, maxSize, useCompactIndex);
     }
     return diskLruCache;
   }
