@@ -468,6 +468,9 @@ public class Engine
   public void onResourceRemoved(@NonNull final Resource<?> resource) {
     // Avoid deadlock with RequestManagers when recycling triggers recursive clear() calls.
     // See b/145519760.
+    // Glide#trimMemory and Glide#clearMemory can post a second pool trim that must run after this
+    // recycle (see Glide#trimPoolsAgainAfterPendingRecycles), so keep this an ordinary message
+    // posted to the main thread, not an asynchronous, delayed or front-of-queue one.
     resourceRecycler.recycle(resource, /* forceNextFrame= */ true);
   }
 
