@@ -9,7 +9,7 @@ import static org.robolectric.Shadows.shadowOf;
 import android.os.Looper;
 import android.util.Log;
 import androidx.test.core.app.ApplicationProvider;
-import com.bumptech.glide.GlideBuilder.EnableActiveResourceReleaseRaceFix;
+import com.bumptech.glide.GlideBuilder;
 import com.bumptech.glide.GlideContext;
 import com.bumptech.glide.GlideExperiments;
 import com.bumptech.glide.GlideExperimentsTestUtil;
@@ -103,9 +103,9 @@ public class EngineJobReleaseRaceTest {
       throws Exception {
     RecordingCallback request =
         loadWhileLastHoldIsReleasedOnAnotherThread(
-            GlideExperimentsTestUtil.withExperiment(
+            GlideExperimentsTestUtil.fromBuilder(
                 ApplicationProvider.getApplicationContext(),
-                new EnableActiveResourceReleaseRaceFix()));
+                new GlideBuilder().experimentalSetEnableActiveResourceReleaseRaceFix(true)));
 
     assertThat(request.resource).isNull();
     assertThat(jobService.hasQueuedTasks()).isTrue();
