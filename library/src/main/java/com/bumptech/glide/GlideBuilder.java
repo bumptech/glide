@@ -8,7 +8,6 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.collection.ArrayMap;
 import com.bumptech.glide.Glide.RequestOptionsFactory;
-import com.bumptech.glide.GlideExperiments.Experiment;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.engine.Engine;
 import com.bumptech.glide.load.engine.GlideException;
@@ -44,7 +43,7 @@ import java.util.Map;
 @SuppressWarnings("PMD.ImmutableField")
 public final class GlideBuilder {
   private final Map<Class<?>, TransitionOptions<?, ?>> defaultTransitionOptions = new ArrayMap<>();
-  private final GlideExperiments.Builder glideExperimentsBuilder = new GlideExperiments.Builder();
+  final GlideExperiments.Builder glideExperimentsBuilder = new GlideExperiments.Builder();
   @Nullable private Engine engine;
   @Nullable private BitmapPool bitmapPool;
   @Nullable private ArrayPool arrayPool;
@@ -489,7 +488,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder setLogRequestOrigins(boolean isEnabled) {
-    glideExperimentsBuilder.update(new LogRequestOrigins(), isEnabled);
+    glideExperimentsBuilder.setLogRequestOrigins(isEnabled);
     return this;
   }
 
@@ -521,9 +520,8 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder setImageDecoderEnabledForBitmaps(boolean isEnabled) {
-    glideExperimentsBuilder.update(
-        new EnableImageDecoderForBitmaps(),
-        /* isEnabled= */ isEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q);
+    glideExperimentsBuilder.setEnableImageDecoderForBitmaps(
+        isEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q);
     return this;
   }
 
@@ -540,9 +538,8 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder setUriImageDecoderEnabled(boolean isEnabled) {
-    glideExperimentsBuilder.update(
-        new EnableUriImageDecoder(),
-        /* isEnabled= */ isEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q);
+    glideExperimentsBuilder.setEnableUriImageDecoder(
+        isEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q);
     return this;
   }
 
@@ -567,9 +564,8 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder setPrioritizeFileDescriptorOverInputStream(boolean isEnabled) {
-    glideExperimentsBuilder.update(
-        new PrioritizeFileDescriptorOverInputStream(),
-        /* isEnabled= */ isEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q);
+    glideExperimentsBuilder.setPrioritizeFileDescriptorOverInputStream(
+        isEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q);
     return this;
   }
 
@@ -582,7 +578,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder setUseHeapBufferForImageDecoderWithInputStream(boolean isEnabled) {
-    glideExperimentsBuilder.update(new UseHeapBufferForImageDecoderWithInputStream(), isEnabled);
+    glideExperimentsBuilder.setUseHeapBufferForImageDecoderWithInputStream(isEnabled);
     return this;
   }
 
@@ -595,8 +591,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder setUseArrayPoolForImageDecoderByteBufferAllocation(boolean isEnabled) {
-    glideExperimentsBuilder.update(
-        new UseArrayPoolForImageDecoderByteBufferAllocation(), isEnabled);
+    glideExperimentsBuilder.setUseArrayPoolForImageDecoderByteBufferAllocation(isEnabled);
     return this;
   }
 
@@ -608,7 +603,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder setEnableDirectByteBufferDecoding(boolean isEnabled) {
-    glideExperimentsBuilder.update(new EnableDirectByteBufferDecoding(), isEnabled);
+    glideExperimentsBuilder.setEnableDirectByteBufferDecoding(isEnabled);
     return this;
   }
 
@@ -619,7 +614,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder experimentalSetEnableRgb565DownsamplerFix(boolean isEnabled) {
-    glideExperimentsBuilder.update(new EnableRgb565DownsamplerFix(), isEnabled);
+    glideExperimentsBuilder.setEnableRgb565DownsamplerFix(isEnabled);
     return this;
   }
 
@@ -631,7 +626,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder setRespectExifOrientationInImageDecoder(boolean isEnabled) {
-    glideExperimentsBuilder.update(new RespectExifOrientationInImageDecoder(), isEnabled);
+    glideExperimentsBuilder.setRespectExifOrientationInImageDecoder(isEnabled);
     return this;
   }
 
@@ -651,8 +646,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder setUseBitmapFactoryForInputStreamsWithImageDecoder(boolean isEnabled) {
-    glideExperimentsBuilder.update(
-        new UseBitmapFactoryForInputStreamsWithImageDecoder(), isEnabled);
+    glideExperimentsBuilder.setUseBitmapFactoryForInputStreamsWithImageDecoder(isEnabled);
     return this;
   }
 
@@ -665,7 +659,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder setOverrideGlideThreadPriority(boolean isEnabled) {
-    glideExperimentsBuilder.update(new OverrideGlideThreadPriority(), isEnabled);
+    glideExperimentsBuilder.setOverrideGlideThreadPriority(isEnabled);
     return this;
   }
 
@@ -679,7 +673,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder setUseMediaStoreOpenFileApisIfPossible(boolean isEnabled) {
-    glideExperimentsBuilder.update(new UseMediaStoreOpenFileApisIfPossible(), isEnabled);
+    glideExperimentsBuilder.setUseMediaStoreOpenFileApisIfPossible(isEnabled);
     return this;
   }
 
@@ -691,7 +685,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder setMemoryCategoryInBackground(MemoryCategory memoryCategory) {
-    glideExperimentsBuilder.add(new MemoryCategoryInBackground(memoryCategory));
+    glideExperimentsBuilder.setMemoryCategoryInBackground(memoryCategory);
     return this;
   }
 
@@ -708,7 +702,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder experimentalSetEnableTrimMemoryOnUiHidden(boolean isEnabled) {
-    glideExperimentsBuilder.update(new EnableTrimMemoryOnUiHidden(), isEnabled);
+    glideExperimentsBuilder.setEnableTrimMemoryOnUiHidden(isEnabled);
     return this;
   }
 
@@ -736,7 +730,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder experimentalSetTrimMemoryWithoutOsUiHidden(boolean isEnabled) {
-    glideExperimentsBuilder.update(new TrimMemoryWithoutOsUiHidden(), isEnabled);
+    glideExperimentsBuilder.setTrimMemoryWithoutOsUiHidden(isEnabled);
     return this;
   }
 
@@ -751,7 +745,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder experimentalSetEnableActiveResourceReleaseRaceFix(boolean isEnabled) {
-    glideExperimentsBuilder.update(new EnableActiveResourceReleaseRaceFix(), isEnabled);
+    glideExperimentsBuilder.setEnableActiveResourceReleaseRaceFix(isEnabled);
     return this;
   }
 
@@ -771,7 +765,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder experimentalSetReleaseEngineJobLockBeforeCallbacks(boolean isEnabled) {
-    glideExperimentsBuilder.update(new ReleaseEngineJobLockBeforeCallbacks(), isEnabled);
+    glideExperimentsBuilder.setReleaseEngineJobLockBeforeCallbacks(isEnabled);
     return this;
   }
 
@@ -790,7 +784,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder experimentalSetEnableThumbnailClearAfterPauseFix(boolean isEnabled) {
-    glideExperimentsBuilder.update(new EnableThumbnailClearAfterPauseFix(), isEnabled);
+    glideExperimentsBuilder.setEnableThumbnailClearAfterPauseFix(isEnabled);
     return this;
   }
 
@@ -803,7 +797,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder experimentalSetClearGlidePainterOnStop(boolean isEnabled) {
-    glideExperimentsBuilder.update(new ClearGlidePainterOnStop(), isEnabled);
+    glideExperimentsBuilder.setClearGlidePainterOnStop(isEnabled);
     return this;
   }
 
@@ -817,8 +811,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder experimentalSetUseTypedLoadForInMemoryObjects(boolean isEnabled) {
-    glideExperimentsBuilder.update(
-        new GlideExperiments.UseTypedLoadForInMemoryObjects(), isEnabled);
+    glideExperimentsBuilder.setUseTypedLoadForInMemoryObjects(isEnabled);
     return this;
   }
 
@@ -833,7 +826,7 @@ public final class GlideBuilder {
    */
   @CanIgnoreReturnValue
   public GlideBuilder experimentalSetPeekResourceForDecoding(boolean isEnabled) {
-    glideExperimentsBuilder.update(new PeekResourceForDecoding(), isEnabled);
+    glideExperimentsBuilder.setPeekResourceForDecoding(isEnabled);
     return this;
   }
 
@@ -965,81 +958,5 @@ public final class GlideBuilder {
         manifestModules,
         annotationGeneratedGlideModule,
         experiments);
-  }
-
-  static final class ManualOverrideHardwareBitmapMaxFdCount implements Experiment {
-
-    final int fdCount;
-
-    ManualOverrideHardwareBitmapMaxFdCount(int fdCount) {
-      this.fdCount = fdCount;
-    }
-  }
-
-  static final class EnableImageDecoderForBitmaps implements Experiment {}
-
-  static final class EnableUriImageDecoder implements Experiment {}
-
-  static final class PrioritizeFileDescriptorOverInputStream implements Experiment {}
-
-  /** See {@link #setUseHeapBufferForImageDecoderWithInputStream(boolean)}. */
-  public static final class UseHeapBufferForImageDecoderWithInputStream implements Experiment {}
-
-  /** See {@link #setUseArrayPoolForImageDecoderByteBufferAllocation(boolean)}. */
-  public static final class UseArrayPoolForImageDecoderByteBufferAllocation implements Experiment {}
-
-  /** See {@link #setEnableDirectByteBufferDecoding(boolean)}. */
-  public static final class EnableDirectByteBufferDecoding implements Experiment {}
-
-  /** See {@link #experimentalSetEnableRgb565DownsamplerFix(boolean)}. */
-  public static final class EnableRgb565DownsamplerFix implements Experiment {}
-
-  /** See {@link #setRespectExifOrientationInImageDecoder(boolean)}. */
-  public static final class RespectExifOrientationInImageDecoder implements Experiment {}
-
-  /** See {@link #setUseBitmapFactoryForInputStreamsWithImageDecoder(boolean)}. */
-  public static final class UseBitmapFactoryForInputStreamsWithImageDecoder implements Experiment {}
-
-  /** See {@link #experimentalSetEnableTrimMemoryOnUiHidden(boolean)}. */
-  public static final class EnableTrimMemoryOnUiHidden implements Experiment {}
-
-  /** See {@link #experimentalSetTrimMemoryWithoutOsUiHidden(boolean)}. */
-  public static final class TrimMemoryWithoutOsUiHidden implements Experiment {}
-
-  /** See {@link #experimentalSetEnableActiveResourceReleaseRaceFix(boolean)}. */
-  public static final class EnableActiveResourceReleaseRaceFix implements Experiment {}
-
-  /** See {@link #experimentalSetEnableThumbnailClearAfterPauseFix(boolean)}. */
-  public static final class EnableThumbnailClearAfterPauseFix implements Experiment {}
-
-  /** See {@link #experimentalSetReleaseEngineJobLockBeforeCallbacks(boolean)}. */
-  public static final class ReleaseEngineJobLockBeforeCallbacks implements Experiment {}
-
-  /** See {@link #experimentalSetClearGlidePainterOnStop(boolean)}. */
-  public static final class ClearGlidePainterOnStop implements Experiment {}
-
-  /** See {@link #experimentalSetPeekResourceForDecoding(boolean)}. */
-  public static final class PeekResourceForDecoding implements Experiment {}
-
-  /** See {@link #setLogRequestOrigins(boolean)}. */
-  public static final class LogRequestOrigins implements Experiment {}
-
-  /** See {@link #setOverrideGlideThreadPriority(boolean)}. */
-  public static final class OverrideGlideThreadPriority implements Experiment {}
-
-  /** See {@link #setUseMediaStoreOpenFileApisIfPossible(boolean)}. */
-  public static final class UseMediaStoreOpenFileApisIfPossible implements Experiment {}
-
-  /** See {@link #setMemoryCategoryInBackground(MemoryCategory)}. */
-  public static final class MemoryCategoryInBackground implements Experiment {
-    private final MemoryCategory memoryCategory;
-
-    MemoryCategoryInBackground(MemoryCategory memoryCategory) {
-      this.memoryCategory = memoryCategory;
-    }
-
-    public MemoryCategory value() {
-      return memoryCategory;
-    }
   }
 }
