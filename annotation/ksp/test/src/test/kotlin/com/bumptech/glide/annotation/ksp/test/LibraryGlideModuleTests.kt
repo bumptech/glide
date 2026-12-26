@@ -4,6 +4,7 @@ import com.bumptech.glide.annotation.ksp.AppGlideModuleConstants
 import com.bumptech.glide.annotation.ksp.GlideSymbolProcessorConstants
 import com.google.common.truth.Truth.assertThat
 import com.tschuchort.compiletesting.KotlinCompilation.ExitCode
+import com.tschuchort.compiletesting.kspWithCompilation
 import java.io.FileNotFoundException
 import kotlin.test.assertFailsWith
 import org.intellij.lang.annotations.Language
@@ -107,6 +108,71 @@ class LibraryGlideModuleTests(override val sourceType: SourceType) : PerSourceTy
       assertThat(it.exitCode).isEqualTo(ExitCode.OK)
       assertThat(it.generatedAppGlideModuleContents())
         .hasSourceEqualTo(appGlideModuleWithLibraryModule)
+    }
+  }
+
+  @Test
+  fun compile_withAppAndDependencyLibraryInMixedCasePackages_registersBothModules() {
+    val library =
+      compileCurrentSourceType(
+        KotlinSourceFile(
+          "Modules.kt",
+          """
+          package library.Images.media
+          import com.bumptech.glide.annotation.GlideModule
+          import com.bumptech.glide.module.LibraryGlideModule
+
+          class Modules {
+            @GlideModule class Decoder : LibraryGlideModule()
+          }
+          """,
+        ),
+        JavaSourceFile(
+          "Modules.java",
+          """
+          package library.Images.media;
+          import com.bumptech.glide.annotation.GlideModule;
+          import com.bumptech.glide.module.LibraryGlideModule;
+
+          public class Modules {
+            @GlideModule public static class Decoder extends LibraryGlideModule {}
+          }
+          """,
+        ),
+        configure = { kspWithCompilation = true },
+      )
+    assertThat(library.exitCode).isEqualTo(ExitCode.OK)
+
+    compileCurrentSourceType(
+      KotlinSourceFile(
+        "AppModule.kt",
+        """
+        package sample.Images.media
+        import com.bumptech.glide.annotation.GlideModule
+        import com.bumptech.glide.module.AppGlideModule
+
+        @GlideModule class AppModule : AppGlideModule()
+        """,
+      ),
+      JavaSourceFile(
+        "AppModule.java",
+        """
+        package sample.Images.media;
+        import com.bumptech.glide.annotation.GlideModule;
+        import com.bumptech.glide.module.AppGlideModule;
+
+        @GlideModule public class AppModule extends AppGlideModule {}
+        """,
+      ),
+      configure = {
+        classpaths = listOf(library.outputDirectory)
+        kspWithCompilation = true
+      },
+    ) {
+      assertThat(it.exitCode).isEqualTo(ExitCode.OK)
+      val generated = it.generatedAppGlideModuleContents()
+      assertThat(generated).contains("import sample.Images.media.AppModule")
+      assertThat(generated).contains("Modules.Decoder().registerComponents(context, glide, registry)")
     }
   }
 
