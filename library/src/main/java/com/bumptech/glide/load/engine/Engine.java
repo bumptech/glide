@@ -6,8 +6,6 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.core.util.Pools;
-import com.bumptech.glide.GlideBuilder.EnableActiveResourceReleaseRaceFix;
-import com.bumptech.glide.GlideBuilder.ReleaseEngineJobLockBeforeCallbacks;
 import com.bumptech.glide.GlideContext;
 import com.bumptech.glide.Priority;
 import com.bumptech.glide.load.DataSource;
@@ -206,7 +204,7 @@ public class Engine
             options);
 
     boolean isReleaseRaceFixEnabled =
-        glideContext.getExperiments().isEnabled(EnableActiveResourceReleaseRaceFix.class);
+        glideContext.getExperiments().enableActiveResourceReleaseRaceFix();
 
     EngineResource<?> memoryResource;
     synchronized (this) {
@@ -285,7 +283,7 @@ public class Engine
             useUnlimitedSourceExecutorPool,
             useAnimationPool,
             onlyRetrieveFromCache,
-            glideContext.getExperiments().isEnabled(ReleaseEngineJobLockBeforeCallbacks.class));
+            glideContext.getExperiments().releaseEngineJobLockBeforeCallbacks());
 
     DecodeJob<R> decodeJob =
         decodeJobFactory.build(

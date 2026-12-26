@@ -8,8 +8,6 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.util.Pools;
-import com.bumptech.glide.GlideBuilder.OverrideGlideThreadPriority;
-import com.bumptech.glide.GlideBuilder.PeekResourceForDecoding;
 import com.bumptech.glide.GlideContext;
 import com.bumptech.glide.GlideExperiments;
 import com.bumptech.glide.Priority;
@@ -365,7 +363,7 @@ class DecodeJob<R>
    * com.bumptech.glide.load.engine.executor.GlideExecutor}.
    */
   private void restoreThreadPriority() {
-    if (!experiments.isEnabled(OverrideGlideThreadPriority.class)) {
+    if (!experiments.overrideGlideThreadPriority()) {
       throw new IllegalStateException("OverrideGlideThreadPriority experiment is not enabled.");
     }
     if (glideThreadPriorityOverride != null && glideThreadPriorityOverride.get() != null) {
@@ -384,7 +382,7 @@ class DecodeJob<R>
   }
 
   private void notifyFailed() {
-    if (experiments.isEnabled(OverrideGlideThreadPriority.class)) {
+    if (experiments.overrideGlideThreadPriority()) {
       restoreThreadPriority();
     }
     setNotifiedOrThrow();
@@ -395,7 +393,7 @@ class DecodeJob<R>
 
   private void notifyComplete(
       Resource<R> resource, DataSource dataSource, boolean isLoadedFromAlternateCacheKey) {
-    if (experiments.isEnabled(OverrideGlideThreadPriority.class)) {
+    if (experiments.overrideGlideThreadPriority()) {
       restoreThreadPriority();
     }
     setNotifiedOrThrow();
@@ -492,7 +490,7 @@ class DecodeJob<R>
               + ", fetcher: "
               + currentFetcher);
     }
-    if (experiments.isEnabled(OverrideGlideThreadPriority.class)
+    if (experiments.overrideGlideThreadPriority()
         && glideThreadPriorityOverride != null
         && glideThreadPriorityOverride.get() != null) {
       try {
@@ -753,8 +751,7 @@ class DecodeJob<R>
   }
 
   private Object peekOrGet(Resource<?> resource) {
-    if (resource instanceof ExperimentalPeekableResource
-        && experiments.isEnabled(PeekResourceForDecoding.class)) {
+    if (resource instanceof ExperimentalPeekableResource && experiments.peekResourceForDecoding()) {
       return ((ExperimentalPeekableResource<?>) resource).peek();
     }
     return resource.get();

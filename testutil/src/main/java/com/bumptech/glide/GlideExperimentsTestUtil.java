@@ -1,15 +1,14 @@
 package com.bumptech.glide;
 
 import android.content.Context;
-import com.bumptech.glide.GlideExperiments.Experiment;
 
 /** Builds real {@link GlideExperiments} for tests outside this package. */
 public final class GlideExperimentsTestUtil {
   private GlideExperimentsTestUtil() {}
 
-  /** Returns experiments with only {@code experiment} enabled. */
-  public static GlideExperiments withExperiment(Context context, Experiment experiment) {
-    return new GlideExperiments.Builder().add(experiment).build(context);
+  /** Returns experiments configured on {@code builder}. */
+  public static GlideExperiments fromBuilder(Context context, GlideBuilder builder) {
+    return builder.glideExperimentsBuilder.build(context);
   }
 
   /** Returns experiments with nothing enabled. */

@@ -12,7 +12,6 @@ import android.util.Log;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
-import com.bumptech.glide.GlideBuilder;
 import com.bumptech.glide.GlideExperiments;
 import com.bumptech.glide.load.DecodeFormat;
 import com.bumptech.glide.load.ImageHeaderParser;
@@ -944,8 +943,7 @@ public final class Downsampler {
       // If we have a standard image (not wide gamut) and we're requesting RGB_565, avoid allocating
       // more space than necessary.
       if (expectedConfig == Config.ARGB_8888 && options.inPreferredConfig == Config.RGB_565) {
-        if (experiments != null
-            && experiments.isEnabled(GlideBuilder.EnableRgb565DownsamplerFix.class)) {
+        if (experiments != null && experiments.enableRgb565DownsamplerFix()) {
           expectedConfig = Config.RGB_565;
         }
       }
