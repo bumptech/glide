@@ -8,6 +8,8 @@ import androidx.annotation.DrawableRes;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import com.bumptech.glide.GlideBuilder.EnableThumbnailClearAfterPauseFix;
+import com.bumptech.glide.GlideBuilder.LogRequestOrigins;
 import com.bumptech.glide.GlideContext;
 import com.bumptech.glide.Priority;
 import com.bumptech.glide.load.DataSource;
@@ -212,7 +214,7 @@ public final class SingleRequest<R> implements Request, SizeReadyCallback, Resou
     this.callbackExecutor = callbackExecutor;
     status = Status.PENDING;
 
-    if (requestOrigin == null && glideContext.getExperiments().logRequestOrigins()) {
+    if (requestOrigin == null && glideContext.getExperiments().isEnabled(LogRequestOrigins.class)) {
       requestOrigin = new RuntimeException("Glide request origin trace");
     }
   }
@@ -338,7 +340,7 @@ public final class SingleRequest<R> implements Request, SizeReadyCallback, Resou
         // ThumbnailRequestCoordinator holding a completed thumbnail while the full request is
         // paused). When enabled, deliver the deferred onLoadCleared() once the coordinator allows
         // it.
-        if (glideContext.getExperiments().enableThumbnailClearAfterPauseFix()
+        if (glideContext.getExperiments().isEnabled(EnableThumbnailClearAfterPauseFix.class)
             && canNotifyCleared()) {
           status = Status.CLEARED;
           target.onLoadCleared(getPlaceholderDrawable());

@@ -18,6 +18,7 @@ import android.util.Log;
 import androidx.test.core.app.ApplicationProvider;
 import com.bumptech.glide.Glide;
 import com.bumptech.glide.GlideBuilder;
+import com.bumptech.glide.GlideBuilder.PeekResourceForDecoding;
 import com.bumptech.glide.GlideContext;
 import com.bumptech.glide.GlideExperimentsTestUtil;
 import com.bumptech.glide.Registry;
@@ -256,8 +257,7 @@ public final class DrawableTransformationPeekTest {
         Collections.emptyList(),
         mock(Engine.class),
         peekEnabled
-            ? GlideExperimentsTestUtil.fromBuilder(
-                context, new GlideBuilder().experimentalSetPeekResourceForDecoding(true))
+            ? GlideExperimentsTestUtil.withExperiment(context, new PeekResourceForDecoding())
             : GlideExperimentsTestUtil.empty(context),
         Log.DEBUG);
   }

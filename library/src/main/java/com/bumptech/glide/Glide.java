@@ -347,11 +347,18 @@ public class Glide implements ComponentCallbacks2 {
     this.connectivityMonitorFactory = connectivityMonitorFactory;
     this.defaultRequestOptionsFactory = defaultRequestOptionsFactory;
 
-    this.memoryCategoryInBackground = experiments.memoryCategoryInBackground();
+    GlideBuilder.MemoryCategoryInBackground memoryCategoryInBackground =
+        experiments.get(GlideBuilder.MemoryCategoryInBackground.class);
+    if (memoryCategoryInBackground != null) {
+      this.memoryCategoryInBackground = memoryCategoryInBackground.value();
+    }
 
-    this.enableTrimMemoryOnUiHidden = experiments.enableTrimMemoryOnUiHidden();
+    this.enableTrimMemoryOnUiHidden =
+        experiments.isEnabled(GlideBuilder.EnableTrimMemoryOnUiHidden.class);
     this.appVisibilityMemoryTrimmer =
-        experiments.trimMemoryWithoutOsUiHidden() ? new AppVisibilityMemoryTrimmer(this) : null;
+        experiments.isEnabled(GlideBuilder.TrimMemoryWithoutOsUiHidden.class)
+            ? new AppVisibilityMemoryTrimmer(this)
+            : null;
 
     // This has a circular relationship with Glide and GlideContext in that it depends on both,
     // but it's created by Glide's constructor. In practice this shouldn't matter because the

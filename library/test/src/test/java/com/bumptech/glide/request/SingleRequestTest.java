@@ -25,7 +25,7 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.test.core.app.ApplicationProvider;
-import com.bumptech.glide.GlideBuilder;
+import com.bumptech.glide.GlideBuilder.EnableThumbnailClearAfterPauseFix;
 import com.bumptech.glide.GlideContext;
 import com.bumptech.glide.GlideExperiments;
 import com.bumptech.glide.GlideExperimentsTestUtil;
@@ -188,9 +188,9 @@ public class SingleRequestTest {
         .thenReturn(true);
     if (enableFix) {
       builder.setExperiments(
-          GlideExperimentsTestUtil.fromBuilder(
+          GlideExperimentsTestUtil.withExperiment(
               ApplicationProvider.getApplicationContext(),
-              new GlideBuilder().experimentalSetEnableThumbnailClearAfterPauseFix(true)));
+              new EnableThumbnailClearAfterPauseFix()));
     }
     SingleRequest<List> request = builder.build();
 

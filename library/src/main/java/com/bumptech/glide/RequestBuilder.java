@@ -111,13 +111,15 @@ public class RequestBuilder<TranscodeType> extends BaseRequestOptions<RequestBui
     return requestManager;
   }
 
-  /** Returns whether {@link GlideBuilder#experimentalSetClearGlidePainterOnStop} is enabled. */
+  /** Returns whether {@link GlideBuilder.ClearGlidePainterOnStop} is enabled. */
   public boolean isClearGlidePainterOnStopEnabled() {
-    return glideContext.getExperiments().clearGlidePainterOnStop();
+    return glideContext.getExperiments().isEnabled(GlideBuilder.ClearGlidePainterOnStop.class);
   }
 
   private boolean isThumbnailClearAfterPauseFixEnabled() {
-    return glideContext.getExperiments().enableThumbnailClearAfterPauseFix();
+    return glideContext
+        .getExperiments()
+        .isEnabled(GlideBuilder.EnableThumbnailClearAfterPauseFix.class);
   }
 
   @SuppressLint("CheckResult")
@@ -548,7 +550,9 @@ public class RequestBuilder<TranscodeType> extends BaseRequestOptions<RequestBui
   @CheckResult
   @Override
   public RequestBuilder<TranscodeType> load(@Nullable Object model) {
-    if (glideContext.getExperiments().useTypedLoadForInMemoryObjects()) {
+    if (glideContext
+        .getExperiments()
+        .isEnabled(GlideExperiments.UseTypedLoadForInMemoryObjects.class)) {
       if (model instanceof Bitmap) {
         return load((Bitmap) model);
       }
