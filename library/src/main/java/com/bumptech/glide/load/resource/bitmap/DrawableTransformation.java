@@ -7,6 +7,7 @@ import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import androidx.annotation.NonNull;
 import com.bumptech.glide.Glide;
+import com.bumptech.glide.GlideBuilder.PeekResourceForDecoding;
 import com.bumptech.glide.GlideContext;
 import com.bumptech.glide.GlideExperiments;
 import com.bumptech.glide.load.Transformation;
@@ -86,7 +87,7 @@ public class DrawableTransformation implements Transformation<Drawable> {
       return false;
     }
     GlideExperiments experiments = ((GlideContext) context).getExperiments();
-    return experiments != null && experiments.peekResourceForDecoding();
+    return experiments != null && experiments.isEnabled(PeekResourceForDecoding.class);
   }
 
   // It's clearer to cast the result in a separate line from obtaining it.

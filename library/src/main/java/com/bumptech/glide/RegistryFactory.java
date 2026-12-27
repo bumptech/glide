@@ -12,6 +12,10 @@ import android.os.Build;
 import android.os.ParcelFileDescriptor;
 import androidx.annotation.Nullable;
 import androidx.tracing.Trace;
+import com.bumptech.glide.GlideBuilder.EnableImageDecoderForBitmaps;
+import com.bumptech.glide.GlideBuilder.EnableUriImageDecoder;
+import com.bumptech.glide.GlideBuilder.PrioritizeFileDescriptorOverInputStream;
+import com.bumptech.glide.GlideBuilder.UseMediaStoreOpenFileApisIfPossible;
 import com.bumptech.glide.gifdecoder.GifDecoder;
 import com.bumptech.glide.load.ImageHeaderParser;
 import com.bumptech.glide.load.ResourceDecoder;
@@ -173,8 +177,8 @@ final class RegistryFactory {
     ResourceDecoder<InputStream, Bitmap> fallbackStreamBitmapDecoder = null;
     boolean prioritizeFileDescriptorOverInputStream =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-            && experiments.enableImageDecoderForBitmaps()
-            && experiments.prioritizeFileDescriptorOverInputStream();
+            && experiments.isEnabled(EnableImageDecoderForBitmaps.class)
+            && experiments.isEnabled(PrioritizeFileDescriptorOverInputStream.class);
     if (prioritizeFileDescriptorOverInputStream) {
       parcelFileDescriptorBitmapImageDecoder =
           new ParcelFileDescriptorBitmapImageDecoderResourceDecoder(imageHeaderParsers, arrayPool);
@@ -182,8 +186,9 @@ final class RegistryFactory {
           new AssetFileDescriptorBitmapImageDecoderResourceDecoder(imageHeaderParsers, arrayPool);
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-        && experiments.enableImageDecoderForBitmaps()) {
-      if (experiments.useBitmapFactoryForInputStreamsWithImageDecoder()) {
+        && experiments.isEnabled(EnableImageDecoderForBitmaps.class)) {
+      if (experiments.isEnabled(
+          GlideBuilder.UseBitmapFactoryForInputStreamsWithImageDecoder.class)) {
         // ImageDecoder has no streaming Source, so decoding an InputStream with it requires
         // copying the whole stream into memory. Decode streams with BitmapFactory instead and
         // reserve ImageDecoder for File, ParcelFileDescriptor, Uri and ByteBuffer sources.
@@ -192,10 +197,12 @@ final class RegistryFactory {
         streamBitmapDecoder =
             new InputStreamBitmapImageDecoderResourceDecoder(
                 imageHeaderParsers,
-                experiments.useHeapBufferForImageDecoderWithInputStream(),
+                experiments.isEnabled(
+                    GlideBuilder.UseHeapBufferForImageDecoderWithInputStream.class),
                 arrayPool,
-                experiments.useArrayPoolForImageDecoderByteBufferAllocation(),
-                experiments.respectExifOrientationInImageDecoder(),
+                experiments.isEnabled(
+                    GlideBuilder.UseArrayPoolForImageDecoderByteBufferAllocation.class),
+                experiments.isEnabled(GlideBuilder.RespectExifOrientationInImageDecoder.class),
                 /* rejectExplicitVideoFrames= */ prioritizeFileDescriptorOverInputStream);
         fallbackStreamBitmapDecoder = new StreamBitmapDecoder(downsampler, arrayPool);
       }
@@ -203,10 +210,10 @@ final class RegistryFactory {
           new ByteBufferBitmapImageDecoderResourceDecoder(
               imageHeaderParsers,
               arrayPool,
-              experiments.respectExifOrientationInImageDecoder(),
+              experiments.isEnabled(GlideBuilder.RespectExifOrientationInImageDecoder.class),
               /* rejectExplicitVideoFrames= */ prioritizeFileDescriptorOverInputStream);
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
-          && experiments.enableUriImageDecoder()) {
+          && experiments.isEnabled(EnableUriImageDecoder.class)) {
         uriBitmapDecoder =
             new UriBitmapImageDecoderResourceDecoder(
                 context,
@@ -499,7 +506,8 @@ final class RegistryFactory {
             new QMediaStoreUriLoader.FileDescriptorFactory(context));
       }
     }
-    boolean useMediaStoreOpenFileApisIfPossible = experiments.useMediaStoreOpenFileApisIfPossible();
+    boolean useMediaStoreOpenFileApisIfPossible =
+        experiments.isEnabled(UseMediaStoreOpenFileApisIfPossible.class);
     if (prioritizeFileDescriptorOverInputStream) {
       registry
           .append(
