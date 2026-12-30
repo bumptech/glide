@@ -140,6 +140,10 @@ public final class Downsampler {
 
   private static final String WBMP_MIME_TYPE = "image/vnd.wap.wbmp";
   private static final String ICO_MIME_TYPE = "image/x-ico";
+  // Maximum ratio of upscaled pixel area to target pixel area allowed during software decode
+  // upscaling. Prevents extreme-aspect-ratio images (e.g. 1x7492 -> 368x368 under CENTER_OUTSIDE)
+  // from allocating multi-gigabyte intermediate bitmaps before downstream cropping.
+  private static final long MAX_UPSCALE_TARGET_AREA_MULTIPLIER = 4L;
   private static final Set<String> NO_DOWNSAMPLE_PRE_N_MIME_TYPES =
       Collections.unmodifiableSet(new HashSet<>(Arrays.asList(WBMP_MIME_TYPE, ICO_MIME_TYPE)));
   private static final DecodeCallbacks EMPTY_CALLBACKS =
@@ -545,8 +549,14 @@ public final class Downsampler {
     }
 
     final float exactScaleFactor =
-        downsampleStrategy.getScaleFactor(
-            orientedSourceWidth, orientedSourceHeight, targetWidth, targetHeight);
+        (float)
+            capUpscaleFactor(
+                downsampleStrategy.getScaleFactor(
+                    orientedSourceWidth, orientedSourceHeight, targetWidth, targetHeight),
+                orientedSourceWidth,
+                orientedSourceHeight,
+                targetWidth,
+                targetHeight);
 
     if (exactScaleFactor <= 0f) {
       throw new IllegalArgumentException(
@@ -573,8 +583,8 @@ public final class Downsampler {
       throw new IllegalArgumentException("Cannot round with null rounding");
     }
 
-    int outWidth = round(exactScaleFactor * orientedSourceWidth);
-    int outHeight = round(exactScaleFactor * orientedSourceHeight);
+    int outWidth = Math.max(1, round(exactScaleFactor * orientedSourceWidth));
+    int outHeight = Math.max(1, round(exactScaleFactor * orientedSourceHeight));
 
     int widthScaleFactor = orientedSourceWidth / outWidth;
     int heightScaleFactor = orientedSourceHeight / outHeight;
@@ -647,9 +657,17 @@ public final class Downsampler {
       powerOfTwoHeight = orientedSourceHeight / powerOfTwoSampleSize;
     }
 
+    powerOfTwoWidth = Math.max(1, powerOfTwoWidth);
+    powerOfTwoHeight = Math.max(1, powerOfTwoHeight);
+
     double adjustedScaleFactor =
-        downsampleStrategy.getScaleFactor(
-            powerOfTwoWidth, powerOfTwoHeight, targetWidth, targetHeight);
+        capUpscaleFactor(
+            downsampleStrategy.getScaleFactor(
+                powerOfTwoWidth, powerOfTwoHeight, targetWidth, targetHeight),
+            powerOfTwoWidth,
+            powerOfTwoHeight,
+            targetWidth,
+            targetHeight);
 
     options.inTargetDensity = adjustTargetDensityForError(adjustedScaleFactor);
     options.inDensity = getDensityMultiplier(adjustedScaleFactor);
@@ -691,6 +709,27 @@ public final class Downsampler {
               + ", density: "
               + options.inDensity);
     }
+  }
+
+  /**
+   * Avoids catastrophic software upscaling (e.g. {@code CENTER_OUTSIDE} on a 1x7492 image for a
+   * 368x368 target) when the upscaled bitmap's pixel area would greatly exceed the target area.
+   * Downstream transformations (such as {@link CenterCrop}) or hardware scaling can still scale to
+   * the target dimensions without allocating a multi-gigabyte intermediate bitmap.
+   */
+  private static double capUpscaleFactor(
+      double scaleFactor, int sourceWidth, int sourceHeight, int targetWidth, int targetHeight) {
+    if (scaleFactor <= 1.0) {
+      return scaleFactor;
+    }
+    double maxAllowedPixels =
+        (double) targetWidth * (double) targetHeight * MAX_UPSCALE_TARGET_AREA_MULTIPLIER;
+    double upscaledPixels =
+        (double) sourceWidth * scaleFactor * (double) sourceHeight * scaleFactor;
+    if (upscaledPixels > maxAllowedPixels) {
+      return 1.0;
+    }
+    return scaleFactor;
   }
 
   /**
