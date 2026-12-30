@@ -207,6 +207,13 @@ public class VideoDecoder<T> implements ResourceDecoder<T, Bitmap> {
       }
     }
 
+    if (result != null
+        && result.hasAlpha()
+        && (Build.VERSION.SDK_INT < VERSION_CODES.O
+            || result.getConfig() != Bitmap.Config.HARDWARE)) {
+      result.setHasAlpha(false);
+    }
+
     return BitmapResource.obtain(result, bitmapPool);
   }
 
