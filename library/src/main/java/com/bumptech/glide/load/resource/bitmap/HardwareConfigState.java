@@ -1,6 +1,5 @@
 package com.bumptech.glide.load.resource.bitmap;
 
-import android.annotation.TargetApi;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Build;
@@ -114,6 +113,7 @@ public final class HardwareConfigState {
     isHardwareConfigAllowedByAppState.set(true);
   }
 
+  @ChecksSdkIntAtLeast(api = VERSION_CODES.P)
   public boolean isHardwareConfigAllowed(
       int targetWidth,
       int targetHeight,
@@ -165,7 +165,6 @@ public final class HardwareConfigState {
         && !isHardwareConfigAllowedByAppState.get();
   }
 
-  @TargetApi(Build.VERSION_CODES.O)
   boolean setHardwareConfigIfAllowed(
       int targetWidth,
       int targetHeight,

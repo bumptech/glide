@@ -1,11 +1,9 @@
 package com.bumptech.glide.manager;
 
-import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
 import android.content.ContextWrapper;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Message;
 import android.view.View;
@@ -243,7 +241,6 @@ public class RequestManagerRetriever implements Handler.Callback {
    */
   @Deprecated
   @NonNull
-  @TargetApi(Build.VERSION_CODES.JELLY_BEAN_MR1)
   public RequestManager get(@NonNull android.app.Fragment fragment) {
     if (fragment.getActivity() == null) {
       throw new IllegalArgumentException(

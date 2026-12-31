@@ -1,6 +1,5 @@
 package com.bumptech.glide.load.resource.bitmap;
 
-import android.annotation.TargetApi;
 import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
 import android.graphics.Matrix;
@@ -13,6 +12,7 @@ import android.os.Build.VERSION;
 import android.os.Build.VERSION_CODES;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
+import androidx.annotation.ChecksSdkIntAtLeast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
@@ -273,7 +273,6 @@ public class VideoDecoder<T> implements ResourceDecoder<T, Bitmap> {
    *   <li>The video has a rotation angle of +/- 180 degrees.
    * </ul>
    */
-  @TargetApi(Build.VERSION_CODES.R)
   private static Bitmap correctHdr180DegVideoFrameOrientation(
       MediaMetadataRetriever mediaMetadataRetriever, Bitmap frame) {
     if (!isHdr180RotationFixRequired()) {
@@ -331,6 +330,7 @@ public class VideoDecoder<T> implements ResourceDecoder<T, Bitmap> {
   }
 
   /** Returns true if the build requires a fix for the HDR 180 degree rotation bug. */
+  @ChecksSdkIntAtLeast(api = VERSION_CODES.R)
   @VisibleForTesting
   static boolean isHdr180RotationFixRequired() {
     // Only pixel devices have android T builds without the framework fix.
@@ -355,7 +355,7 @@ public class VideoDecoder<T> implements ResourceDecoder<T, Bitmap> {
   }
 
   @Nullable
-  @TargetApi(Build.VERSION_CODES.O_MR1)
+  @RequiresApi(Build.VERSION_CODES.O_MR1)
   private static Bitmap decodeScaledFrame(
       MediaMetadataRetriever mediaMetadataRetriever,
       long frameTimeMicros,

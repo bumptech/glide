@@ -1,7 +1,6 @@
 package com.bumptech.glide.load.engine.bitmap_recycle;
 
 import android.annotation.SuppressLint;
-import android.annotation.TargetApi;
 import android.content.ComponentCallbacks2;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -175,7 +174,6 @@ public class LruBitmapPool implements BitmapPool {
     return Bitmap.createBitmap(width, height, config != null ? config : DEFAULT_CONFIG);
   }
 
-  @TargetApi(Build.VERSION_CODES.O)
   private static void assertNotHardwareConfig(Bitmap.Config config) {
     // Avoid short circuiting on sdk int since it breaks on some versions of Android.
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
@@ -298,7 +296,6 @@ public class LruBitmapPool implements BitmapPool {
     return new SizeConfigStrategy();
   }
 
-  @TargetApi(Build.VERSION_CODES.O)
   private static Set<Bitmap.Config> getDefaultAllowedConfigs() {
     Set<Bitmap.Config> configs = new HashSet<>(Arrays.asList(Bitmap.Config.values()));
     // GIFs, among other types, end up with a native Bitmap config that doesn't map to a java

@@ -1,6 +1,5 @@
 package com.bumptech.glide.load.resource.bitmap;
 
-import android.annotation.TargetApi;
 import android.graphics.Bitmap;
 import android.graphics.Bitmap.Config;
 import android.graphics.BitmapFactory;
@@ -923,7 +922,6 @@ public final class Downsampler {
   }
 
   @SuppressWarnings("PMD.CollapsibleIfStatements")
-  @TargetApi(Build.VERSION_CODES.O)
   private static void setInBitmap(
       BitmapFactory.Options options,
       BitmapPool bitmapPool,
